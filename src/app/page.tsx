@@ -1,5 +1,5 @@
-import { BootstrapDashboard } from "@/components/vtt/BootstrapDashboard";
+import { CampaignLobby } from "@/components/vtt/CampaignLobby";
 
 export default function HomePage() {
-  return <BootstrapDashboard />;
+  return <CampaignLobby />;
 }

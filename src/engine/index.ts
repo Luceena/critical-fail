@@ -67,3 +67,17 @@ export {
 } from "./dnd55e";
 
 export { dnd55eAdapter, type RuleSystemAdapter } from "./adapter";
+
+export {
+  BLIND_ROLL_MASKED_TEXT,
+  filterVisibleLogsForViewer,
+  parseChatInput,
+  projectLogEntryForViewer,
+  type BlindMaskedLogView,
+  type FullLogView,
+  type HiddenLogView,
+  type ParsedChatAction,
+  type RollLogEntryView,
+  type ViewerContext,
+} from "./chat";
+

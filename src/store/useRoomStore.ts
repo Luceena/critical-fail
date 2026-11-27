@@ -1,0 +1,340 @@
+import { create } from "zustand";
+import {
+  rerollDie,
+  rollCriticalDamage,
+  rollDice,
+  type RollResult,
+} from "@/engine";
+import {
+  PARTICIPANT_PALETTE,
+  connectRoomTransport,
+  ensureCampaignSummary,
+  getOrCreateTabParticipant,
+  loadCampaignLogs,
+  saveCampaignLogs,
+  saveCampaignSummary,
+  saveTabParticipant,
+  type RoomTransportConnection,
+} from "@/lib/realtime";
+import { getRuntimeMode } from "@/lib/supabase";
+import type {
+  CampaignSummary,
+  MemberRole,
+  RollLogPayload,
+  RollVisibility,
+  RoomLogEntry,
+  RoomParticipant,
+  RuntimeMode,
+  WeaponMastery,
+} from "@/types";
+
+export interface SendRollOptions {
+  expression: string;
+  visibility: RollVisibility;
+  flavor?: string;
+  weaponMastery?: WeaponMastery;
+  damageFormula?: string;
+  isCriticalDamageRoll?: boolean;
+  d20Test?: RollLogPayload["d20Test"];
+  precomputedRoll?: RollResult;
+}
+
+export interface RoomState {
+  campaign: CampaignSummary | null;
+  self: RoomParticipant | null;
+  participants: RoomParticipant[];
+  logs: RoomLogEntry[];
+  connectionState: "connecting" | "connected" | "disconnected";
+  runtimeMode: RuntimeMode;
+  joinRoom: (campaignId: string) => () => void;
+  setSelfRole: (role: MemberRole) => void;
+  setSelfDisplayName: (displayName: string) => void;
+  sendChatMessage: (text: string, visibility: RollVisibility) => void;
+  sendRoll: (options: SendRollOptions) => RoomLogEntry | null;
+  rollDamageFromCard: (
+    damageFormula: string,
+    critical: boolean,
+    visibility: RollVisibility,
+    sourceLabel?: string,
+  ) => RoomLogEntry | null;
+  rerollDieWithInspiration: (
+    entryId: string,
+    groupIndex: number,
+    dieIndex: number,
+  ) => void;
+}
+
+let activeTransport: RoomTransportConnection | null = null;
+
+export const useRoomStore = create<RoomState>((set, get) => ({
+  campaign: null,
+  self: null,
+  participants: [],
+  logs: [],
+  connectionState: "disconnected",
+  runtimeMode: getRuntimeMode(),
+
+  joinRoom: (campaignId: string) => {
+    activeTransport?.disconnect();
+    activeTransport = null;
+
+    const runtimeMode = getRuntimeMode();
+    const campaign = ensureCampaignSummary(campaignId);
+    const self = getOrCreateTabParticipant(campaignId);
+    const initialLogs = loadCampaignLogs(campaignId);
+
+    set({
+      campaign,
+      self,
+      participants: [self],
+      logs: initialLogs,
+      connectionState: "connecting",
+      runtimeMode,
+    });
+
+    const transport = connectRoomTransport(campaignId, self, {
+      onParticipantsChange: (participants) => {
+        set({ participants });
+      },
+      onLogAppend: (entry) => {
+        set((state) => {
+          if (state.logs.some((existing) => existing.id === entry.id)) {
+            return state;
+          }
+          const updated = [...state.logs, entry];
+          saveCampaignLogs(campaignId, updated);
+          return { logs: updated };
+        });
+      },
+      onLogUpdate: (entry) => {
+        set((state) => {
+          const updated = state.logs.map((item) =>
+            item.id === entry.id ? entry : item,
+          );
+          saveCampaignLogs(campaignId, updated);
+          return { logs: updated };
+        });
+      },
+      onCampaignUpdate: (updatedCampaign) => {
+        saveCampaignSummary(updatedCampaign);
+        set({ campaign: updatedCampaign });
+      },
+      onConnectionStateChange: (connectionState) => {
+        set({ connectionState });
+      },
+    });
+
+    activeTransport = transport;
+
+    return () => {
+      if (activeTransport === transport) {
+        transport.disconnect();
+        activeTransport = null;
+      }
+    };
+  },
+
+  setSelfRole: (role: MemberRole) => {
+    const { campaign, self } = get();
+    if (!campaign || !self || self.role === role) {
+      return;
+    }
+
+    const updatedSelf: RoomParticipant = {
+      ...self,
+      role,
+      displayName:
+        role === "gm" && self.displayName.startsWith("Aventureiro")
+          ? "Mestre"
+          : role === "player" && self.displayName === "Mestre"
+            ? "Aventureiro"
+            : self.displayName,
+      color:
+        role === "gm"
+          ? PARTICIPANT_PALETTE[0]!
+          : self.color === PARTICIPANT_PALETTE[0]
+            ? PARTICIPANT_PALETTE[1]!
+            : self.color,
+      lastSeenAt: Date.now(),
+    };
+
+    saveTabParticipant(campaign.id, updatedSelf);
+    set({ self: updatedSelf });
+    activeTransport?.updateSelfPresence(updatedSelf);
+  },
+
+  setSelfDisplayName: (displayName: string) => {
+    const clean = displayName.trim();
+    const { campaign, self } = get();
+    if (!campaign || !self || clean.length === 0) {
+      return;
+    }
+
+    const updatedSelf: RoomParticipant = {
+      ...self,
+      displayName: clean.slice(0, 28),
+      lastSeenAt: Date.now(),
+    };
+
+    saveTabParticipant(campaign.id, updatedSelf);
+    set({ self: updatedSelf });
+    activeTransport?.updateSelfPresence(updatedSelf);
+  },
+
+  sendChatMessage: (text: string, visibility: RollVisibility) => {
+    const clean = text.trim();
+    const { campaign, self, logs } = get();
+    if (!campaign || !self || clean.length === 0) {
+      return;
+    }
+
+    const effectiveVisibility: RollVisibility =
+      visibility === "blind" ? "gm_only" : visibility;
+
+    const entry: RoomLogEntry = {
+      id: crypto.randomUUID(),
+      campaignId: campaign.id,
+      authorId: self.memberId,
+      authorName: self.displayName,
+      authorRole: self.role,
+      authorColor: self.color,
+      visibility: effectiveVisibility,
+      kind: "chat",
+      payload: {
+        text: clean,
+      },
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextLogs = [...logs, entry];
+    saveCampaignLogs(campaign.id, nextLogs);
+    set({ logs: nextLogs });
+    activeTransport?.broadcastLogAppend(entry);
+  },
+
+  sendRoll: (options: SendRollOptions) => {
+    const { campaign, self, logs } = get();
+    if (!campaign || !self) {
+      return null;
+    }
+
+    const rollResult =
+      options.precomputedRoll ??
+      (options.isCriticalDamageRoll
+        ? rollCriticalDamage(options.expression)
+        : rollDice(options.expression));
+
+    const payload: RollLogPayload = {
+      rollResult,
+    };
+    if (options.flavor !== undefined) {
+      payload.text = options.flavor;
+    }
+    if (options.weaponMastery !== undefined) {
+      payload.weaponMastery = options.weaponMastery;
+    }
+    if (options.damageFormula !== undefined) {
+      payload.damageFormula = options.damageFormula;
+    }
+    if (options.isCriticalDamageRoll) {
+      payload.isCriticalDamageRoll = true;
+    }
+    if (options.d20Test !== undefined) {
+      payload.d20Test = options.d20Test;
+    }
+
+    const entry: RoomLogEntry = {
+      id: crypto.randomUUID(),
+      campaignId: campaign.id,
+      authorId: self.memberId,
+      authorName: self.displayName,
+      authorRole: self.role,
+      authorColor: self.color,
+      visibility: options.visibility,
+      kind: "roll",
+      payload,
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextLogs = [...logs, entry];
+    saveCampaignLogs(campaign.id, nextLogs);
+    set({ logs: nextLogs });
+    activeTransport?.broadcastLogAppend(entry);
+    return entry;
+  },
+
+  rollDamageFromCard: (
+    damageFormula: string,
+    critical: boolean,
+    visibility: RollVisibility,
+    sourceLabel?: string,
+  ) => {
+    const baseTitle = sourceLabel ? `${sourceLabel} · Dano` : "Rolagem de Dano";
+    const flavor = critical ? `${baseTitle} Crítico` : baseTitle;
+    return get().sendRoll({
+      expression: damageFormula,
+      visibility,
+      flavor,
+      isCriticalDamageRoll: critical,
+    });
+  },
+
+  rerollDieWithInspiration: (
+    entryId: string,
+    groupIndex: number,
+    dieIndex: number,
+  ) => {
+    const { campaign, self, logs } = get();
+    if (!campaign || !self) {
+      return;
+    }
+
+    const target = logs.find((item) => item.id === entryId);
+    if (!target || !target.payload.rollResult) {
+      return;
+    }
+
+    const updatedRoll = rerollDie(
+      target.payload.rollResult,
+      groupIndex,
+      dieIndex,
+    );
+
+    let updatedD20 = target.payload.d20Test;
+    if (updatedD20) {
+      let nextSucceeded = updatedD20.succeeded;
+      if (updatedD20.target !== undefined) {
+        if (updatedD20.kind === "attack") {
+          nextSucceeded = updatedRoll.isCriticalSuccess
+            ? true
+            : updatedRoll.isCriticalFailure
+              ? false
+              : updatedRoll.total >= updatedD20.target;
+        } else {
+          nextSucceeded = updatedRoll.total >= updatedD20.target;
+        }
+      }
+      updatedD20 = {
+        ...updatedD20,
+        ...(nextSucceeded !== undefined ? { succeeded: nextSucceeded } : {}),
+      };
+    }
+
+    const updatedEntry: RoomLogEntry = {
+      ...target,
+      payload: {
+        ...target.payload,
+        rollResult: updatedRoll,
+        heroicInspirationUsedBy: self.displayName,
+        ...(updatedD20 !== undefined ? { d20Test: updatedD20 } : {}),
+      },
+    };
+
+    const nextLogs = logs.map((item) =>
+      item.id === entryId ? updatedEntry : item,
+    );
+    saveCampaignLogs(campaign.id, nextLogs);
+    set({ logs: nextLogs });
+    activeTransport?.broadcastLogUpdate(updatedEntry);
+  },
+}));

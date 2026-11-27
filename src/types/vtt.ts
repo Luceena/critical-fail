@@ -10,6 +10,21 @@ export type DistanceUnit = "ft" | "m";
 export type RuntimeMode = "supabase" | "local-demo";
 
 /**
+ * Papel do participante na campanha/mesa.
+ */
+export type MemberRole = "gm" | "player";
+
+/**
+ * Escopo de visibilidade de uma mensagem ou rolagem na sala.
+ */
+export type RollVisibility = "public" | "gm_only" | "blind";
+
+/**
+ * Tipo de registro no log da sala.
+ */
+export type LogEntryKind = "chat" | "roll";
+
+/**
  * Gerador de número pseudoaleatório injetável no intervalo `[0, 1)`.
  */
 export type RandomNumberGenerator = () => number;

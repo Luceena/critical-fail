@@ -10,9 +10,52 @@ export type DistanceUnit = "ft" | "m";
 export type RuntimeMode = "supabase" | "local-demo";
 
 /**
+ * Gerador de número pseudoaleatório injetável no intervalo `[0, 1)`.
+ */
+export type RandomNumberGenerator = () => number;
+
+/**
  * Atributos primários (exibidos em PT-BR na UI, chaves canônicas no código).
  */
 export type AbilityKey = "str" | "dex" | "con" | "int" | "wis" | "cha";
+
+/**
+ * As 18 perícias oficiais do D&D 5.5e (nomes exibidos em PT-BR via catálogo do engine).
+ */
+export type SkillKey =
+  | "acrobatics"
+  | "animal_handling"
+  | "arcana"
+  | "athletics"
+  | "deception"
+  | "history"
+  | "insight"
+  | "intimidation"
+  | "investigation"
+  | "medicine"
+  | "nature"
+  | "perception"
+  | "performance"
+  | "persuasion"
+  | "religion"
+  | "sleight_of_hand"
+  | "stealth"
+  | "survival";
+
+/**
+ * Grau de proficiência em perícia, salvaguarda ou ferramenta.
+ */
+export type ProficiencyRank = "none" | "half" | "proficient" | "expertise";
+
+/**
+ * Modo final de rolagem de um D20 Test após resolução de vantagens/desvantagens.
+ */
+export type RollMode = "normal" | "advantage" | "disadvantage";
+
+/**
+ * Categoria técnica de um D20 Test segundo o D&D 5.5e (2024).
+ */
+export type D20TestKind = "attack" | "ability_check" | "saving_throw";
 
 /**
  * Níveis de Exaustão segundo as regras do D&D 5.5e (2024).

@@ -1,0 +1,58 @@
+/**
+ * Unidade de exibição espacial na interface.
+ * Internamente, o banco de dados e `src/engine/` SEMPRE armazenam valores em `feet` (`ft`).
+ */
+export type DistanceUnit = "ft" | "m";
+
+/**
+ * Modo de operação da sessão: conectado ao Supabase ou rodando localmente em modo demo.
+ */
+export type RuntimeMode = "supabase" | "local-demo";
+
+/**
+ * Atributos primários (exibidos em PT-BR na UI, chaves canônicas no código).
+ */
+export type AbilityKey = "str" | "dex" | "con" | "int" | "wis" | "cha";
+
+/**
+ * Níveis de Exaustão segundo as regras do D&D 5.5e (2024).
+ * Cada nível aplica `-2 * nível` em todos os D20 Tests e `-5 ft * nível` no deslocamento.
+ * O nível 6 resulta em morte.
+ */
+export type ExhaustionLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+
+/**
+ * Propriedades de Weapon Mastery do D&D 5.5e (mantidas em Inglês por convenção do projeto).
+ */
+export type WeaponMastery =
+  | "Cleave"
+  | "Graze"
+  | "Nick"
+  | "Push"
+  | "Sap"
+  | "Slow"
+  | "Topple"
+  | "Vex";
+
+/**
+ * Coordenada tática na grade 2D (em pés canônicos a partir da origem do mapa).
+ */
+export interface TacticalPointFeet {
+  xFeet: number;
+  yFeet: number;
+}
+
+/**
+ * Metadados básicos de um token no canvas tático.
+ */
+export interface TokenSummary {
+  id: string;
+  name: string;
+  position: TacticalPointFeet;
+  sizeFeet: number;
+  hpCurrent: number;
+  hpMax: number;
+  hpTemp: number;
+  exhaustion: ExhaustionLevel;
+  heroicInspiration: boolean;
+}

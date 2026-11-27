@@ -8,7 +8,11 @@ import {
   performD20Test,
 } from "@/engine";
 import { cn } from "@/lib/utils";
-import { usePreferencesStore, useRoomStore } from "@/store";
+import {
+  useCharacterStore,
+  usePreferencesStore,
+  useRoomStore,
+} from "@/store";
 import type { ExhaustionLevel, RollMode, RollVisibility } from "@/types";
 import { RollLogCard } from "./RollLogCard";
 
@@ -57,6 +61,9 @@ export function ChatRollerPanel({ className }: { className?: string }) {
   const rollDamageFromCard = useRoomStore((state) => state.rollDamageFromCard);
   const rerollDieWithInspiration = useRoomStore(
     (state) => state.rerollDieWithInspiration,
+  );
+  const rollConcentrationSave = useCharacterStore(
+    (state) => state.rollConcentrationSave,
   );
 
   const [input, setInput] = useState("");
@@ -175,6 +182,7 @@ export function ChatRollerPanel({ className }: { className?: string }) {
               distanceUnit={distanceUnit}
               onRerollDie={rerollDieWithInspiration}
               onRollDamage={rollDamageFromCard}
+              onRollConcentrationSave={rollConcentrationSave}
             />
           ))
         )}

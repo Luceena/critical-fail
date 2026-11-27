@@ -1,5 +1,6 @@
 export type {
   AbilityKey,
+  CharacterClassKey,
   D20TestKind,
   DistanceUnit,
   ExhaustionLevel,
@@ -13,15 +14,27 @@ export type {
   SkillKey,
   TacticalPointFeet,
   TokenSummary,
+  WeaponCategory,
   WeaponMastery,
 } from "./vtt";
 
 export type {
+  ActionEconomyState,
+  CampaignCharacter,
   CampaignSummary,
+  CharacterFeature,
   CharacterSheetData,
+  CharacterWeapon,
+  CurrencyPurse,
+  DeathSavesState,
   FogStateData,
+  InventoryItem,
+  PreparedSpell,
   RollLogPayload,
   RoomLogEntry,
   RoomParticipant,
+  SpellCircle,
+  SpellSlotPool,
+  SpellcastingState,
   TokensStateData,
 } from "./room";

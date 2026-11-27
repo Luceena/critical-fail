@@ -18,6 +18,7 @@ import {
 } from "@/lib/realtime";
 import { getRuntimeMode } from "@/lib/supabase";
 import type {
+  CampaignCharacter,
   CampaignSummary,
   MemberRole,
   RollLogPayload,
@@ -32,11 +33,36 @@ export interface SendRollOptions {
   expression: string;
   visibility: RollVisibility;
   flavor?: string;
+  authorOverrideName?: string;
   weaponMastery?: WeaponMastery;
   damageFormula?: string;
   isCriticalDamageRoll?: boolean;
   d20Test?: RollLogPayload["d20Test"];
   precomputedRoll?: RollResult;
+}
+
+export interface RoomCharacterSyncHooks {
+  onRemoteCharacterUpsert: (character: CampaignCharacter) => void;
+  onRemoteCharacterDelete: (characterId: string) => void;
+}
+
+let activeTransport: RoomTransportConnection | null = null;
+let characterSyncHooks: RoomCharacterSyncHooks | null = null;
+
+export function registerRoomCharacterSyncHooks(
+  hooks: RoomCharacterSyncHooks,
+): void {
+  characterSyncHooks = hooks;
+}
+
+export function broadcastCharacterUpsertToRoom(
+  character: CampaignCharacter,
+): void {
+  activeTransport?.broadcastCharacterUpsert(character);
+}
+
+export function broadcastCharacterDeleteToRoom(characterId: string): void {
+  activeTransport?.broadcastCharacterDelete(characterId);
 }
 
 export interface RoomState {
@@ -49,7 +75,11 @@ export interface RoomState {
   joinRoom: (campaignId: string) => () => void;
   setSelfRole: (role: MemberRole) => void;
   setSelfDisplayName: (displayName: string) => void;
-  sendChatMessage: (text: string, visibility: RollVisibility) => void;
+  sendChatMessage: (
+    text: string,
+    visibility: RollVisibility,
+    extraPayload?: Partial<RollLogPayload>,
+  ) => void;
   sendRoll: (options: SendRollOptions) => RoomLogEntry | null;
   rollDamageFromCard: (
     damageFormula: string,
@@ -63,8 +93,6 @@ export interface RoomState {
     dieIndex: number,
   ) => void;
 }
-
-let activeTransport: RoomTransportConnection | null = null;
 
 export const useRoomStore = create<RoomState>((set, get) => ({
   campaign: null,
@@ -118,6 +146,12 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       onCampaignUpdate: (updatedCampaign) => {
         saveCampaignSummary(updatedCampaign);
         set({ campaign: updatedCampaign });
+      },
+      onCharacterUpsert: (character) => {
+        characterSyncHooks?.onRemoteCharacterUpsert(character);
+      },
+      onCharacterDelete: (characterId) => {
+        characterSyncHooks?.onRemoteCharacterDelete(characterId);
       },
       onConnectionStateChange: (connectionState) => {
         set({ connectionState });
@@ -181,7 +215,11 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     activeTransport?.updateSelfPresence(updatedSelf);
   },
 
-  sendChatMessage: (text: string, visibility: RollVisibility) => {
+  sendChatMessage: (
+    text: string,
+    visibility: RollVisibility,
+    extraPayload?: Partial<RollLogPayload>,
+  ) => {
     const clean = text.trim();
     const { campaign, self, logs } = get();
     if (!campaign || !self || clean.length === 0) {
@@ -201,6 +239,7 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       visibility: effectiveVisibility,
       kind: "chat",
       payload: {
+        ...extraPayload,
         text: clean,
       },
       createdAt: new Date().toISOString(),
@@ -247,7 +286,7 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       id: crypto.randomUUID(),
       campaignId: campaign.id,
       authorId: self.memberId,
-      authorName: self.displayName,
+      authorName: options.authorOverrideName ?? self.displayName,
       authorRole: self.role,
       authorColor: self.color,
       visibility: options.visibility,

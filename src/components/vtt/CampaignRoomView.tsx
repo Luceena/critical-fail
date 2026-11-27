@@ -4,70 +4,29 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
+  BookUser,
   Check,
   Compass,
   Copy,
   Crown,
   Database,
-  EyeOff,
   Shield,
   Swords,
   Users,
   WifiOff,
 } from "lucide-react";
 import { ChatRollerPanel } from "@/components/chat";
+import { PlayerActionBar } from "@/components/combat";
+import { CharacterSheetDrawer } from "@/components/sheet";
 import { TacticalGridPreview } from "@/components/vtt/TacticalGridPreview";
 import { UnitToggle } from "@/components/vtt/UnitToggle";
-import { FEET_PER_SQUARE, formatDistance, performD20Test } from "@/engine";
+import { FEET_PER_SQUARE, formatDistance } from "@/engine";
 import { cn } from "@/lib/utils";
-import { usePreferencesStore, useRoomStore } from "@/store";
-import type { WeaponMastery } from "@/types";
-
-interface QuickWeaponPreset {
-  id: string;
-  label: string;
-  attackBonus: number;
-  damageFormula: string;
-  mastery: WeaponMastery;
-}
-
-const WEAPON_PRESETS: ReadonlyArray<QuickWeaponPreset> = [
-  {
-    id: "longsword",
-    label: "Espada Longa",
-    attackBonus: 6,
-    damageFormula: "1d8[slashing] + 4",
-    mastery: "Sap",
-  },
-  {
-    id: "warhammer",
-    label: "Martelo de Guerra",
-    attackBonus: 6,
-    damageFormula: "1d10[bludgeoning] + 4",
-    mastery: "Push",
-  },
-  {
-    id: "maul",
-    label: "Malho Pesado",
-    attackBonus: 6,
-    damageFormula: "2d6[bludgeoning] + 4",
-    mastery: "Topple",
-  },
-  {
-    id: "rapier",
-    label: "Rapieira",
-    attackBonus: 7,
-    damageFormula: "1d8[piercing] + 4",
-    mastery: "Vex",
-  },
-  {
-    id: "greatsword",
-    label: "Espada Grande",
-    attackBonus: 6,
-    damageFormula: "2d6[slashing] + 4",
-    mastery: "Graze",
-  },
-];
+import {
+  useCharacterStore,
+  usePreferencesStore,
+  useRoomStore,
+} from "@/store";
 
 export function CampaignRoomView({ campaignId }: { campaignId: string }) {
   const distanceUnit = usePreferencesStore((state) => state.distanceUnit);
@@ -80,7 +39,11 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
   const joinRoom = useRoomStore((state) => state.joinRoom);
   const setSelfRole = useRoomStore((state) => state.setSelfRole);
   const setSelfDisplayName = useRoomStore((state) => state.setSelfDisplayName);
-  const sendRoll = useRoomStore((state) => state.sendRoll);
+
+  const initCampaignCharacters = useCharacterStore(
+    (state) => state.initCampaignCharacters,
+  );
+  const openSheet = useCharacterStore((state) => state.openSheet);
 
   const [copiedCode, setCopiedCode] = useState(false);
   const [editingName, setEditingName] = useState(false);
@@ -88,9 +51,10 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
 
   useEffect(() => {
     void usePreferencesStore.persist.rehydrate();
+    initCampaignCharacters(campaignId);
     const cleanup = joinRoom(campaignId);
     return cleanup;
-  }, [campaignId, joinRoom]);
+  }, [campaignId, initCampaignCharacters, joinRoom]);
 
   const handleCopyInvite = async () => {
     const codeToCopy = campaign?.inviteCode ?? campaignId;
@@ -101,52 +65,6 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
     } catch {
       // Ignora em ambientes sem permissão de clipboard
     }
-  };
-
-  const handleWeaponAttack = (preset: QuickWeaponPreset) => {
-    const attack = performD20Test({
-      kind: "attack",
-      abilityModifier: preset.attackBonus,
-    });
-
-    sendRoll({
-      expression: attack.roll.expression,
-      visibility: "public",
-      flavor: `${preset.label} · Ataque`,
-      weaponMastery: preset.mastery,
-      damageFormula: preset.damageFormula,
-      precomputedRoll: attack.roll,
-      d20Test: {
-        kind: "attack",
-        rollMode: attack.rollMode,
-        exhaustion: attack.exhaustion,
-        exhaustionPenalty: attack.exhaustionPenalty,
-      },
-    });
-  };
-
-  const handleQuickSkillCheck = (
-    skillLabel: string,
-    modifier: number,
-    blind = false,
-  ) => {
-    const check = performD20Test({
-      kind: "ability_check",
-      abilityModifier: modifier,
-    });
-
-    sendRoll({
-      expression: check.roll.expression,
-      visibility: blind ? "blind" : "public",
-      flavor: `Teste de ${skillLabel}`,
-      precomputedRoll: check.roll,
-      d20Test: {
-        kind: "ability_check",
-        rollMode: check.rollMode,
-        exhaustion: check.exhaustion,
-        exhaustionPenalty: check.exhaustionPenalty,
-      },
-    });
   };
 
   return (
@@ -189,6 +107,15 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
                   aria-hidden="true"
                 />
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openSheet()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/25"
+            >
+              <BookUser className="h-3.5 w-3.5" aria-hidden="true" />
+              Fichas (5.5e)
             </button>
 
             {runtimeMode === "supabase" ? (
@@ -334,8 +261,8 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
 
       {/* Corpo Principal da Sala: Tabuleiro Central + Coluna Direita de Chat */}
       <div className="flex min-h-0 flex-1 flex-col gap-4 p-3 sm:p-4 lg:flex-row">
-        {/* Área Central do Tabuleiro */}
-        <main className="relative flex min-h-[480px] flex-1 flex-col justify-between overflow-y-auto rounded-2xl border border-slate-800/90 bg-[radial-gradient(ellipse_at_center,#111827_0%,#070a12_75%)] p-4 sm:p-6">
+        {/* Área Central do Tabuleiro + Action Bar Viva no Rodapé */}
+        <main className="relative flex min-h-[480px] flex-1 flex-col justify-between overflow-y-auto rounded-2xl border border-slate-800/90 bg-[radial-gradient(ellipse_at_center,#111827_0%,#070a12_75%)] p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-300">
@@ -366,61 +293,12 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
           </div>
 
           {/* Prévia Konva Centralizada */}
-          <div className="my-6 flex flex-1 items-center justify-center">
+          <div className="my-4 flex flex-1 items-center justify-center">
             <TacticalGridPreview distanceUnit={distanceUnit} />
           </div>
 
-          {/* Barra Tática de Testes Rápidos (D20 Test + Weapon Mastery) */}
-          <section
-            aria-label="Atalhos de ações e testes D&D 5.5e"
-            className="rounded-xl border border-slate-800/90 bg-slate-950/85 p-3.5 backdrop-blur-sm"
-          >
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                Atalhos Táticos D&amp;D 5.5e (Envia ao Chat da Sala)
-              </span>
-              <span className="text-[11px] text-slate-500">
-                Teste ataques com Weapon Mastery, dano crítico e rolagens cegas
-              </span>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              {WEAPON_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => handleWeaponAttack(preset)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-amber-500/40 hover:bg-slate-800"
-                >
-                  <Swords
-                    className="h-3.5 w-3.5 text-amber-400"
-                    aria-hidden="true"
-                  />
-                  <span>{preset.label}</span>
-                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
-                    {preset.mastery}
-                  </span>
-                </button>
-              ))}
-
-              <button
-                type="button"
-                onClick={() => handleQuickSkillCheck("Percepção", 5, false)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-sky-500/40 hover:bg-slate-800"
-              >
-                Percepção (+5)
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleQuickSkillCheck("Furtividade", 6, true)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-purple-500/35 bg-purple-950/30 px-3 py-1.5 text-xs font-semibold text-purple-200 transition-colors hover:bg-purple-900/40"
-              >
-                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                Furtividade Cega (/blind)
-              </button>
-            </div>
-          </section>
+          {/* Action Bar Viva conectada ao Personagem Ativo */}
+          <PlayerActionBar />
         </main>
 
         {/* Coluna Direita: Painel de Chat & Rolador Contextual */}
@@ -428,6 +306,9 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
           <ChatRollerPanel />
         </div>
       </div>
+
+      {/* Gaveta Deslizante da Ficha D&D 5.5e (sem desmontar tabuleiro ou chat) */}
+      <CharacterSheetDrawer />
     </div>
   );
 }

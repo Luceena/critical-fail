@@ -9,3 +9,7 @@ export {
   type SendRollOptions,
 } from "./useRoomStore";
 
+export {
+  useCharacterStore,
+  type CharacterStoreState,
+} from "./useCharacterStore";

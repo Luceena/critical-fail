@@ -1,10 +1,7 @@
-/**
- * Módulo reservado para componentes de fichas de personagem e monstros (D&D 5.5e).
- * Será expandido nas próximas fases do projeto.
- */
-export type SheetTabId =
-  | "atributos"
-  | "combate"
-  | "magias"
-  | "inventario"
-  | "bastion";
+export { CharacterSheetDrawer } from "./CharacterSheetDrawer";
+export {
+  CLASS_VISUAL_MAP,
+  WEAPON_CATEGORY_ICON,
+  WEAPON_CATEGORY_LABELS_PT_BR,
+  type ClassVisualTheme,
+} from "./semanticIcons";

@@ -30,6 +30,11 @@ export interface RollLogCardProps {
     visibility: RollVisibility,
     sourceLabel?: string,
   ) => void;
+  onRollConcentrationSave?: (
+    characterId: string,
+    dc: number,
+    spellName?: string,
+  ) => void;
 }
 
 const VISIBILITY_BADGE: Readonly<
@@ -66,6 +71,7 @@ export function RollLogCard({
   distanceUnit,
   onRerollDie,
   onRollDamage,
+  onRollConcentrationSave,
 }: RollLogCardProps) {
   const [inspirationArmed, setInspirationArmed] = useState(false);
 
@@ -146,6 +152,28 @@ export function RollLogCard({
         <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-200">
           {entry.payload.text}
         </p>
+
+        {entry.payload.concentrationPrompt && onRollConcentrationSave && (
+          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+            <span className="font-mono text-xs font-semibold text-amber-200">
+              CD {entry.payload.concentrationPrompt.dc} · Constituição
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                onRollConcentrationSave(
+                  entry.payload.concentrationPrompt!.characterId,
+                  entry.payload.concentrationPrompt!.dc,
+                  entry.payload.concentrationPrompt!.spellName,
+                )
+              }
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-amber-500 px-2.5 py-1 text-xs font-bold text-slate-950 transition-colors hover:bg-amber-400"
+            >
+              <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+              Rolar Save de CON
+            </button>
+          </div>
+        )}
       </article>
     );
   }

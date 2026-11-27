@@ -6,10 +6,14 @@ export {
   findCampaignByIdOrCode,
   generateInviteCode,
   getOrCreateTabParticipant,
+  loadCampaignCharacters,
   loadCampaignLogs,
   loadSavedCampaigns,
+  loadTabActiveCharacterId,
+  saveCampaignCharacters,
   saveCampaignLogs,
   saveCampaignSummary,
+  saveTabActiveCharacterId,
   saveTabParticipant,
 } from "./localStorageRepo";
 

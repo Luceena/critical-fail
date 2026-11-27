@@ -81,3 +81,28 @@ export {
   type ViewerContext,
 } from "./chat";
 
+export {
+  CharacterImportError,
+  MAX_ATTUNED_ITEMS,
+  applyFullLongRestToSheet,
+  buildWeaponAttackStats,
+  calculateInitiativeBonus,
+  calculateSavingThrowBonus,
+  calculateSpellcastingStats,
+  countAttunedItems,
+  createBlankCharacterSheet,
+  createFreshActionEconomy,
+  parseCharacterSheetFromJson,
+  serializeCharacterSheetToJson,
+  type ResolvedWeaponAttack,
+} from "./character";
+
+export {
+  DEMO_CLERIC_SHEET,
+  DEMO_FIGHTER_SHEET,
+  DEMO_ROGUE_SHEET,
+  DEMO_WIZARD_SHEET,
+  createDemoCampaignCharacters,
+} from "./presets55e";
+
+

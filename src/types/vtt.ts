@@ -35,6 +35,37 @@ export type RandomNumberGenerator = () => number;
 export type AbilityKey = "str" | "dex" | "con" | "int" | "wis" | "cha";
 
 /**
+ * Chaves semânticas de classe D&D 5.5e (desacopladas de ícones/temas visuais).
+ */
+export type CharacterClassKey =
+  | "fighter"
+  | "wizard"
+  | "rogue"
+  | "cleric"
+  | "paladin"
+  | "ranger"
+  | "barbarian"
+  | "bard"
+  | "druid"
+  | "monk"
+  | "sorcerer"
+  | "warlock"
+  | "other";
+
+/**
+ * Categorias semânticas de armas para mapeamento visual desacoplado.
+ */
+export type WeaponCategory =
+  | "sword"
+  | "axe"
+  | "hammer"
+  | "mace"
+  | "dagger"
+  | "bow"
+  | "staff"
+  | "other";
+
+/**
  * As 18 perícias oficiais do D&D 5.5e (nomes exibidos em PT-BR via catálogo do engine).
  */
 export type SkillKey =

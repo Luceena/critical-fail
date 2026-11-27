@@ -1,6 +1,7 @@
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { getRuntimeMode, getSupabaseBrowserClient } from "@/lib/supabase";
 import type {
+  CampaignCharacter,
   CampaignSummary,
   RoomLogEntry,
   RoomParticipant,
@@ -8,9 +9,10 @@ import type {
 } from "@/types";
 import {
   STORAGE_EVENTS,
+  loadCampaignCharacters,
   loadCampaignLogs,
   readPresenceSnapshot,
-   writePresenceSnapshot,
+  writePresenceSnapshot,
 } from "./localStorageRepo";
 
 export type RoomWireEvent =
@@ -20,13 +22,21 @@ export type RoomWireEvent =
   | { type: "presence:leave"; senderId: string; memberId: string }
   | { type: "log:append"; senderId: string; entry: RoomLogEntry }
   | { type: "log:update"; senderId: string; entry: RoomLogEntry }
-  | { type: "campaign:update"; senderId: string; campaign: CampaignSummary };
+  | { type: "campaign:update"; senderId: string; campaign: CampaignSummary }
+  | {
+      type: "character:upsert";
+      senderId: string;
+      character: CampaignCharacter;
+    }
+  | { type: "character:delete"; senderId: string; characterId: string };
 
 export interface RoomTransportHandlers {
   onParticipantsChange: (participants: RoomParticipant[]) => void;
   onLogAppend: (entry: RoomLogEntry) => void;
   onLogUpdate: (entry: RoomLogEntry) => void;
   onCampaignUpdate: (campaign: CampaignSummary) => void;
+  onCharacterUpsert?: (character: CampaignCharacter) => void;
+  onCharacterDelete?: (characterId: string) => void;
   onConnectionStateChange: (
     state: "connecting" | "connected" | "disconnected",
   ) => void;
@@ -38,6 +48,8 @@ export interface RoomTransportConnection {
   broadcastLogAppend: (entry: RoomLogEntry) => void;
   broadcastLogUpdate: (entry: RoomLogEntry) => void;
   broadcastCampaignUpdate: (campaign: CampaignSummary) => void;
+  broadcastCharacterUpsert: (character: CampaignCharacter) => void;
+  broadcastCharacterDelete: (characterId: string) => void;
   disconnect: () => void;
 }
 
@@ -124,6 +136,10 @@ function connectSupabaseTransport(
         handlers.onLogUpdate(event.entry);
       } else if (event.type === "campaign:update") {
         handlers.onCampaignUpdate(event.campaign);
+      } else if (event.type === "character:upsert") {
+        handlers.onCharacterUpsert?.(event.character);
+      } else if (event.type === "character:delete") {
+        handlers.onCharacterDelete?.(event.characterId);
       }
     })
     .subscribe((status) => {
@@ -169,6 +185,20 @@ function connectSupabaseTransport(
         type: "campaign:update",
         senderId: currentSelf.memberId,
         campaign,
+      });
+    },
+    broadcastCharacterUpsert(character) {
+      sendWireEvent({
+        type: "character:upsert",
+        senderId: currentSelf.memberId,
+        character,
+      });
+    },
+    broadcastCharacterDelete(characterId) {
+      sendWireEvent({
+        type: "character:delete",
+        senderId: currentSelf.memberId,
+        characterId,
       });
     },
     disconnect() {
@@ -271,17 +301,31 @@ function connectLocalDemoTransport(
           handlers.onCampaignUpdate(event.campaign);
           break;
         }
+        case "character:upsert": {
+          handlers.onCharacterUpsert?.(event.character);
+          break;
+        }
+        case "character:delete": {
+          handlers.onCharacterDelete?.(event.characterId);
+          break;
+        }
       }
     };
   }
 
-  // Fallback adicional via evento `storage` caso o navegador atrase BroadcastChannel
   const onStorage = (event: StorageEvent) => {
     if (event.key === `${STORAGE_EVENTS.logsPrefix}${campaignId}`) {
       const freshLogs = loadCampaignLogs(campaignId);
       const latest = freshLogs[freshLogs.length - 1];
       if (latest && latest.authorId !== currentSelf.memberId) {
         handlers.onLogAppend(latest);
+      }
+    } else if (
+      event.key === `${STORAGE_EVENTS.charactersPrefix}${campaignId}`
+    ) {
+      const freshChars = loadCampaignCharacters(campaignId);
+      for (const ch of freshChars) {
+        handlers.onCharacterUpsert?.(ch);
       }
     }
   };
@@ -350,6 +394,20 @@ function connectLocalDemoTransport(
         type: "campaign:update",
         senderId: currentSelf.memberId,
         campaign,
+      });
+    },
+    broadcastCharacterUpsert(character) {
+      post({
+        type: "character:upsert",
+        senderId: currentSelf.memberId,
+        character,
+      });
+    },
+    broadcastCharacterDelete(characterId) {
+      post({
+        type: "character:delete",
+        senderId: currentSelf.memberId,
+        characterId,
       });
     },
     disconnect() {

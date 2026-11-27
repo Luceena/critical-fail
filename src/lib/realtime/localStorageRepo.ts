@@ -1,4 +1,6 @@
+import { createDemoCampaignCharacters } from "@/engine/presets55e";
 import type {
+  CampaignCharacter,
   CampaignSummary,
   DistanceUnit,
   MemberRole,
@@ -19,8 +21,10 @@ export const DEMO_CAMPAIGN: CampaignSummary = {
 
 const CAMPAIGNS_KEY = "tabletop-vtt:campaigns";
 const LOGS_PREFIX = "tabletop-vtt:logs:";
+const CHARACTERS_PREFIX = "tabletop-vtt:characters:";
 const PRESENCE_SNAPSHOT_PREFIX = "tabletop-vtt:presence:";
 const TAB_PARTICIPANT_PREFIX = "tabletop-vtt:tab-member:";
+const TAB_ACTIVE_CHARACTER_PREFIX = "tabletop-vtt:tab-active-char:";
 const MAX_STORED_LOGS = 150;
 
 export const PARTICIPANT_PALETTE: readonly string[] = [
@@ -313,6 +317,69 @@ export function getOrCreateTabParticipant(campaignId: string): RoomParticipant {
   return created;
 }
 
+export function loadCampaignCharacters(
+  campaignId: string,
+): CampaignCharacter[] {
+  if (!isBrowser()) {
+    return createDemoCampaignCharacters(campaignId);
+  }
+
+  const key = `${CHARACTERS_PREFIX}${campaignId}`;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) {
+      const seeded = createDemoCampaignCharacters(campaignId);
+      window.localStorage.setItem(key, JSON.stringify(seeded));
+      return seeded;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed as CampaignCharacter[];
+    }
+    const seeded = createDemoCampaignCharacters(campaignId);
+    window.localStorage.setItem(key, JSON.stringify(seeded));
+    return seeded;
+  } catch {
+    return createDemoCampaignCharacters(campaignId);
+  }
+}
+
+export function saveCampaignCharacters(
+  campaignId: string,
+  characters: readonly CampaignCharacter[],
+): void {
+  if (!isBrowser()) {
+    return;
+  }
+  window.localStorage.setItem(
+    `${CHARACTERS_PREFIX}${campaignId}`,
+    JSON.stringify(characters),
+  );
+}
+
+export function loadTabActiveCharacterId(campaignId: string): string | null {
+  if (!isBrowser()) {
+    return null;
+  }
+  return window.sessionStorage.getItem(
+    `${TAB_ACTIVE_CHARACTER_PREFIX}${campaignId}`,
+  );
+}
+
+export function saveTabActiveCharacterId(
+  campaignId: string,
+  characterId: string,
+): void {
+  if (!isBrowser()) {
+    return;
+  }
+  window.sessionStorage.setItem(
+    `${TAB_ACTIVE_CHARACTER_PREFIX}${campaignId}`,
+    characterId,
+  );
+}
+
 export const STORAGE_EVENTS = {
   logsPrefix: LOGS_PREFIX,
+  charactersPrefix: CHARACTERS_PREFIX,
 } as const;

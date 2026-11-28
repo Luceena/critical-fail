@@ -105,4 +105,30 @@ export {
   createDemoCampaignCharacters,
 } from "./presets55e";
 
+export {
+  calibrateGridFrom3x3Selection,
+  canvasPxDistanceToFeet,
+  canvasPxToFeet,
+  computeAreaGeometryFeet,
+  feetDistanceToCanvasPx,
+  feetToCanvasPx,
+  getTokenCenterFeet,
+  measureTacticalDistanceFeet,
+  normalizeTokenSizeFeet,
+  snapFeetToGrid,
+  snapTokenDropCenterToGrid,
+  type AreaShapeKind,
+  type AreaShapeSpec,
+  type CanvasPointPx,
+  type ComputedAreaGeometryFeet,
+  type DistanceMeasurementMode,
+  type EmanationBoundsFeet,
+  type GridCalibration,
+  type TacticalDistanceMeasurement,
+} from "./grid";
+
+export { createDemoCampaignScenes } from "./demoScenes";
+
+
+
 

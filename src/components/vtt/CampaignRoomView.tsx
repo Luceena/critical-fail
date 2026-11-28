@@ -6,7 +6,6 @@ import {
   ArrowLeft,
   BookUser,
   Check,
-  Compass,
   Copy,
   Crown,
   Database,
@@ -18,19 +17,17 @@ import {
 import { ChatRollerPanel } from "@/components/chat";
 import { PlayerActionBar } from "@/components/combat";
 import { CharacterSheetDrawer } from "@/components/sheet";
-import { TacticalGridPreview } from "@/components/vtt/TacticalGridPreview";
+import { TacticalMapStage } from "@/components/vtt/TacticalMapStage";
 import { UnitToggle } from "@/components/vtt/UnitToggle";
-import { FEET_PER_SQUARE, formatDistance } from "@/engine";
 import { cn } from "@/lib/utils";
 import {
   useCharacterStore,
   usePreferencesStore,
   useRoomStore,
+  useSceneStore,
 } from "@/store";
 
 export function CampaignRoomView({ campaignId }: { campaignId: string }) {
-  const distanceUnit = usePreferencesStore((state) => state.distanceUnit);
-
   const campaign = useRoomStore((state) => state.campaign);
   const self = useRoomStore((state) => state.self);
   const participants = useRoomStore((state) => state.participants);
@@ -44,6 +41,7 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
     (state) => state.initCampaignCharacters,
   );
   const openSheet = useCharacterStore((state) => state.openSheet);
+  const initCampaignScenes = useSceneStore((state) => state.initCampaignScenes);
 
   const [copiedCode, setCopiedCode] = useState(false);
   const [editingName, setEditingName] = useState(false);
@@ -52,9 +50,10 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
   useEffect(() => {
     void usePreferencesStore.persist.rehydrate();
     initCampaignCharacters(campaignId);
+    initCampaignScenes(campaignId);
     const cleanup = joinRoom(campaignId);
     return cleanup;
-  }, [campaignId, initCampaignCharacters, joinRoom]);
+  }, [campaignId, initCampaignCharacters, initCampaignScenes, joinRoom]);
 
   const handleCopyInvite = async () => {
     const codeToCopy = campaign?.inviteCode ?? campaignId;
@@ -259,50 +258,18 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
         </div>
       </header>
 
-      {/* Corpo Principal da Sala: Tabuleiro Central + Coluna Direita de Chat */}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 p-3 sm:p-4 lg:flex-row">
-        {/* Área Central do Tabuleiro + Action Bar Viva no Rodapé */}
-        <main className="relative flex min-h-[480px] flex-1 flex-col justify-between overflow-y-auto rounded-2xl border border-slate-800/90 bg-[radial-gradient(ellipse_at_center,#111827_0%,#070a12_75%)] p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-300">
-                <Compass
-                  className="h-4 w-4 text-amber-400"
-                  aria-hidden="true"
-                />
-                Tabuleiro Tático · Cena Ativa
-              </h2>
-              <p className="text-xs text-slate-400">
-                Escala da cena: 1 quadrado ={" "}
-                <strong className="font-mono text-amber-300">
-                  {formatDistance(FEET_PER_SQUARE, distanceUnit)}
-                </strong>
-              </p>
-            </div>
-
-            <span className="rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1 text-[11px] text-slate-400">
-              Visão ativa nesta aba:{" "}
-              <strong
-                className={
-                  self?.role === "gm" ? "text-amber-300" : "text-emerald-300"
-                }
-              >
-                {self?.role === "gm" ? "Mestre do Jogo" : "Jogador"}
-              </strong>
-            </span>
-          </div>
-
-          {/* Prévia Konva Centralizada */}
-          <div className="my-4 flex flex-1 items-center justify-center">
-            <TacticalGridPreview distanceUnit={distanceUnit} />
-          </div>
+      {/* Corpo Principal da Sala: Palco Tático Konva + Coluna Direita de Chat */}
+      <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 lg:flex-row">
+        <main className="flex min-h-[540px] min-w-0 flex-1 flex-col gap-2.5">
+          {/* Palco Tático 2D Completo (5 Camadas Konva Client-Only) */}
+          <TacticalMapStage />
 
           {/* Action Bar Viva conectada ao Personagem Ativo */}
           <PlayerActionBar />
         </main>
 
         {/* Coluna Direita: Painel de Chat & Rolador Contextual */}
-        <div className="h-[560px] w-full shrink-0 lg:h-full lg:w-[390px] xl:w-[420px]">
+        <div className="h-[540px] w-full shrink-0 lg:h-full lg:w-[385px] xl:w-[415px]">
           <ChatRollerPanel />
         </div>
       </div>

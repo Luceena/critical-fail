@@ -13,3 +13,10 @@ export {
   useCharacterStore,
   type CharacterStoreState,
 } from "./useCharacterStore";
+
+export {
+  useSceneStore,
+  type MapTool,
+  type SceneStoreState,
+  type TemplateDraftConfig,
+} from "./useSceneStore";

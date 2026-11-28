@@ -1,4 +1,4 @@
 export { CampaignLobby } from "./CampaignLobby";
 export { CampaignRoomView } from "./CampaignRoomView";
-export { TacticalGridPreview } from "./TacticalGridPreview";
+export { TacticalMapStage } from "./TacticalMapStage";
 export { UnitToggle } from "./UnitToggle";

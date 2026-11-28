@@ -3,17 +3,61 @@ import { getRuntimeMode, getSupabaseBrowserClient } from "@/lib/supabase";
 import type {
   CampaignCharacter,
   CampaignSummary,
+  EphemeralRulerState,
+  MapPingEvent,
   RoomLogEntry,
   RoomParticipant,
   RuntimeMode,
+  TacticalPointFeet,
+  TacticalScene,
 } from "@/types";
 import {
   STORAGE_EVENTS,
   loadCampaignCharacters,
   loadCampaignLogs,
+  loadCampaignScenes,
   readPresenceSnapshot,
   writePresenceSnapshot,
 } from "./localStorageRepo";
+
+/** Intervalo obrigatório de throttle (~60ms = ~16 updates/s) para eventos efêmeros de drag/régua. */
+export const REALTIME_DRAG_THROTTLE_MS = 60;
+
+export function createThrottledEmitter<T>(
+  fn: (payload: T) => void,
+  intervalMs = REALTIME_DRAG_THROTTLE_MS,
+): (payload: T) => void {
+  let lastCall = 0;
+  let trailingTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingPayload: T | null = null;
+
+  return (payload: T) => {
+    const now = Date.now();
+    const elapsed = now - lastCall;
+
+    if (elapsed >= intervalMs) {
+      if (trailingTimer) {
+        clearTimeout(trailingTimer);
+        trailingTimer = null;
+      }
+      lastCall = now;
+      fn(payload);
+      return;
+    }
+
+    pendingPayload = payload;
+    if (!trailingTimer) {
+      trailingTimer = setTimeout(() => {
+        trailingTimer = null;
+        lastCall = Date.now();
+        if (pendingPayload !== null) {
+          fn(pendingPayload);
+          pendingPayload = null;
+        }
+      }, intervalMs - elapsed);
+    }
+  };
+}
 
 export type RoomWireEvent =
   | { type: "presence:hello"; senderId: string; participant: RoomParticipant }
@@ -28,7 +72,31 @@ export type RoomWireEvent =
       senderId: string;
       character: CampaignCharacter;
     }
-  | { type: "character:delete"; senderId: string; characterId: string };
+  | { type: "character:delete"; senderId: string; characterId: string }
+  // Eventos efêmeros de mapa tático (60ms throttle, sem escrita em banco/localStorage)
+  | {
+      type: "token:drag";
+      senderId: string;
+      sceneId: string;
+      tokenId: string;
+      position: TacticalPointFeet;
+    }
+  | {
+      type: "ruler:move";
+      senderId: string;
+      sceneId: string;
+      ruler: EphemeralRulerState | null;
+    }
+  | {
+      type: "map:ping";
+      senderId: string;
+      sceneId: string;
+      ping: MapPingEvent;
+    }
+  // Eventos definitivos de cena (commit)
+  | { type: "scene:update"; senderId: string; scene: TacticalScene }
+  | { type: "scene:activate"; senderId: string; sceneId: string }
+  | { type: "scene:delete"; senderId: string; sceneId: string };
 
 export interface RoomTransportHandlers {
   onParticipantsChange: (participants: RoomParticipant[]) => void;
@@ -37,6 +105,20 @@ export interface RoomTransportHandlers {
   onCampaignUpdate: (campaign: CampaignSummary) => void;
   onCharacterUpsert?: (character: CampaignCharacter) => void;
   onCharacterDelete?: (characterId: string) => void;
+  onTokenDrag?: (
+    sceneId: string,
+    tokenId: string,
+    position: TacticalPointFeet,
+  ) => void;
+  onRulerMove?: (
+    senderId: string,
+    sceneId: string,
+    ruler: EphemeralRulerState | null,
+  ) => void;
+  onMapPing?: (sceneId: string, ping: MapPingEvent) => void;
+  onSceneUpdate?: (scene: TacticalScene) => void;
+  onSceneActivate?: (sceneId: string) => void;
+  onSceneDelete?: (sceneId: string) => void;
   onConnectionStateChange: (
     state: "connecting" | "connected" | "disconnected",
   ) => void;
@@ -50,6 +132,19 @@ export interface RoomTransportConnection {
   broadcastCampaignUpdate: (campaign: CampaignSummary) => void;
   broadcastCharacterUpsert: (character: CampaignCharacter) => void;
   broadcastCharacterDelete: (characterId: string) => void;
+  broadcastTokenDragThrottled: (
+    sceneId: string,
+    tokenId: string,
+    position: TacticalPointFeet,
+  ) => void;
+  broadcastRulerMoveThrottled: (
+    sceneId: string,
+    ruler: EphemeralRulerState | null,
+  ) => void;
+  broadcastMapPing: (sceneId: string, ping: MapPingEvent) => void;
+  broadcastSceneUpdate: (scene: TacticalScene) => void;
+  broadcastSceneActivate: (sceneId: string) => void;
+  broadcastSceneDelete: (sceneId: string) => void;
   disconnect: () => void;
 }
 
@@ -68,6 +163,49 @@ function isParticipantRecord(value: unknown): value is RoomParticipant {
 
 const HEARTBEAT_MS = 8000;
 const STALE_PEER_MS = 25000;
+
+function dispatchIncomingEvent(
+  event: RoomWireEvent,
+  handlers: RoomTransportHandlers,
+): void {
+  switch (event.type) {
+    case "log:append":
+      handlers.onLogAppend(event.entry);
+      break;
+    case "log:update":
+      handlers.onLogUpdate(event.entry);
+      break;
+    case "campaign:update":
+      handlers.onCampaignUpdate(event.campaign);
+      break;
+    case "character:upsert":
+      handlers.onCharacterUpsert?.(event.character);
+      break;
+    case "character:delete":
+      handlers.onCharacterDelete?.(event.characterId);
+      break;
+    case "token:drag":
+      handlers.onTokenDrag?.(event.sceneId, event.tokenId, event.position);
+      break;
+    case "ruler:move":
+      handlers.onRulerMove?.(event.senderId, event.sceneId, event.ruler);
+      break;
+    case "map:ping":
+      handlers.onMapPing?.(event.sceneId, event.ping);
+      break;
+    case "scene:update":
+      handlers.onSceneUpdate?.(event.scene);
+      break;
+    case "scene:activate":
+      handlers.onSceneActivate?.(event.sceneId);
+      break;
+    case "scene:delete":
+      handlers.onSceneDelete?.(event.sceneId);
+      break;
+    default:
+      break;
+  }
+}
 
 /**
  * Conecta a uma sala de campanha usando Supabase Realtime (`"supabase"`) ou
@@ -95,6 +233,84 @@ export function connectRoomTransport(
   }
 
   return connectLocalDemoTransport(campaignId, initialSelf, handlers);
+}
+
+function buildSharedSenders(
+  getSenderId: () => string,
+  rawSend: (event: RoomWireEvent) => void,
+) {
+  const emitTokenDrag = createThrottledEmitter<{
+    sceneId: string;
+    tokenId: string;
+    position: TacticalPointFeet;
+  }>(({ sceneId, tokenId, position }) => {
+    rawSend({
+      type: "token:drag",
+      senderId: getSenderId(),
+      sceneId,
+      tokenId,
+      position,
+    });
+  }, REALTIME_DRAG_THROTTLE_MS);
+
+  const emitRulerMove = createThrottledEmitter<{
+    sceneId: string;
+    ruler: EphemeralRulerState | null;
+  }>(({ sceneId, ruler }) => {
+    rawSend({
+      type: "ruler:move",
+      senderId: getSenderId(),
+      sceneId,
+      ruler,
+    });
+  }, REALTIME_DRAG_THROTTLE_MS);
+
+  return {
+    broadcastLogAppend(entry: RoomLogEntry) {
+      rawSend({ type: "log:append", senderId: getSenderId(), entry });
+    },
+    broadcastLogUpdate(entry: RoomLogEntry) {
+      rawSend({ type: "log:update", senderId: getSenderId(), entry });
+    },
+    broadcastCampaignUpdate(campaign: CampaignSummary) {
+      rawSend({ type: "campaign:update", senderId: getSenderId(), campaign });
+    },
+    broadcastCharacterUpsert(character: CampaignCharacter) {
+      rawSend({ type: "character:upsert", senderId: getSenderId(), character });
+    },
+    broadcastCharacterDelete(characterId: string) {
+      rawSend({
+        type: "character:delete",
+        senderId: getSenderId(),
+        characterId,
+      });
+    },
+    broadcastTokenDragThrottled(
+      sceneId: string,
+      tokenId: string,
+      position: TacticalPointFeet,
+    ) {
+      emitTokenDrag({ sceneId, tokenId, position });
+    },
+    broadcastRulerMoveThrottled(
+      sceneId: string,
+      ruler: EphemeralRulerState | null,
+    ) {
+      emitRulerMove({ sceneId, ruler });
+    },
+    broadcastMapPing(sceneId: string, ping: MapPingEvent) {
+      rawSend({ type: "map:ping", senderId: getSenderId(), sceneId, ping });
+    },
+    broadcastSceneUpdate(scene: TacticalScene) {
+      rawSend({ type: "scene:update", senderId: getSenderId(), scene });
+    },
+    broadcastSceneActivate(sceneId: string) {
+      rawSend({ type: "scene:activate", senderId: getSenderId(), sceneId });
+    },
+    broadcastSceneDelete(sceneId: string) {
+      rawSend({ type: "scene:delete", senderId: getSenderId(), sceneId });
+    },
+  };
 }
 
 function connectSupabaseTransport(
@@ -130,17 +346,7 @@ function connectSupabaseTransport(
       if (!event || event.senderId === currentSelf.memberId) {
         return;
       }
-      if (event.type === "log:append") {
-        handlers.onLogAppend(event.entry);
-      } else if (event.type === "log:update") {
-        handlers.onLogUpdate(event.entry);
-      } else if (event.type === "campaign:update") {
-        handlers.onCampaignUpdate(event.campaign);
-      } else if (event.type === "character:upsert") {
-        handlers.onCharacterUpsert?.(event.character);
-      } else if (event.type === "character:delete") {
-        handlers.onCharacterDelete?.(event.characterId);
-      }
+      dispatchIncomingEvent(event, handlers);
     })
     .subscribe((status) => {
       if (status === "SUBSCRIBED") {
@@ -159,47 +365,15 @@ function connectSupabaseTransport(
     });
   };
 
+  const shared = buildSharedSenders(() => currentSelf.memberId, sendWireEvent);
+
   return {
     mode: "supabase",
+    ...shared,
     updateSelfPresence(participant) {
       currentSelf = { ...participant, lastSeenAt: Date.now() };
       void channel.track(currentSelf);
       syncPresenceState();
-    },
-    broadcastLogAppend(entry) {
-      sendWireEvent({
-        type: "log:append",
-        senderId: currentSelf.memberId,
-        entry,
-      });
-    },
-    broadcastLogUpdate(entry) {
-      sendWireEvent({
-        type: "log:update",
-        senderId: currentSelf.memberId,
-        entry,
-      });
-    },
-    broadcastCampaignUpdate(campaign) {
-      sendWireEvent({
-        type: "campaign:update",
-        senderId: currentSelf.memberId,
-        campaign,
-      });
-    },
-    broadcastCharacterUpsert(character) {
-      sendWireEvent({
-        type: "character:upsert",
-        senderId: currentSelf.memberId,
-        character,
-      });
-    },
-    broadcastCharacterDelete(characterId) {
-      sendWireEvent({
-        type: "character:delete",
-        senderId: currentSelf.memberId,
-        characterId,
-      });
     },
     disconnect() {
       void channel.untrack();
@@ -261,55 +435,37 @@ function connectLocalDemoTransport(
         return;
       }
 
-      switch (event.type) {
-        case "presence:hello": {
-          peers.set(event.participant.memberId, {
-            ...event.participant,
-            lastSeenAt: Date.now(),
-          });
-          emitParticipants();
-          post({
-            type: "presence:ack",
-            senderId: currentSelf.memberId,
-            participant: { ...currentSelf, lastSeenAt: Date.now() },
-          });
-          break;
-        }
-        case "presence:ack":
-        case "presence:update": {
-          peers.set(event.participant.memberId, {
-            ...event.participant,
-            lastSeenAt: Date.now(),
-          });
-          emitParticipants();
-          break;
-        }
-        case "presence:leave": {
-          peers.delete(event.memberId);
-          emitParticipants();
-          break;
-        }
-        case "log:append": {
-          handlers.onLogAppend(event.entry);
-          break;
-        }
-        case "log:update": {
-          handlers.onLogUpdate(event.entry);
-          break;
-        }
-        case "campaign:update": {
-          handlers.onCampaignUpdate(event.campaign);
-          break;
-        }
-        case "character:upsert": {
-          handlers.onCharacterUpsert?.(event.character);
-          break;
-        }
-        case "character:delete": {
-          handlers.onCharacterDelete?.(event.characterId);
-          break;
-        }
+      if (event.type === "presence:hello") {
+        peers.set(event.participant.memberId, {
+          ...event.participant,
+          lastSeenAt: Date.now(),
+        });
+        emitParticipants();
+        post({
+          type: "presence:ack",
+          senderId: currentSelf.memberId,
+          participant: { ...currentSelf, lastSeenAt: Date.now() },
+        });
+        return;
       }
+
+      if (event.type === "presence:ack" || event.type === "presence:update") {
+        peers.set(event.participant.memberId, {
+          ...event.participant,
+          lastSeenAt: Date.now(),
+        });
+        emitParticipants();
+        return;
+      }
+
+      if (event.type === "presence:leave") {
+        peers.delete(event.memberId);
+        handlers.onRulerMove?.(event.memberId, "", null);
+        emitParticipants();
+        return;
+      }
+
+      dispatchIncomingEvent(event, handlers);
     };
   }
 
@@ -327,6 +483,16 @@ function connectLocalDemoTransport(
       for (const ch of freshChars) {
         handlers.onCharacterUpsert?.(ch);
       }
+    } else if (event.key === `${STORAGE_EVENTS.scenesPrefix}${campaignId}`) {
+      const freshScenes = loadCampaignScenes(campaignId);
+      for (const sc of freshScenes) {
+        handlers.onSceneUpdate?.(sc);
+      }
+    } else if (
+      event.key === `${STORAGE_EVENTS.activeScenePrefix}${campaignId}` &&
+      event.newValue
+    ) {
+      handlers.onSceneActivate?.(event.newValue);
     }
   };
 
@@ -364,8 +530,11 @@ function connectLocalDemoTransport(
     });
   }, HEARTBEAT_MS);
 
+  const shared = buildSharedSenders(() => currentSelf.memberId, post);
+
   return {
     mode: "local-demo",
+    ...shared,
     updateSelfPresence(participant) {
       currentSelf = { ...participant, lastSeenAt: Date.now() };
       emitParticipants();
@@ -373,41 +542,6 @@ function connectLocalDemoTransport(
         type: "presence:update",
         senderId: currentSelf.memberId,
         participant: currentSelf,
-      });
-    },
-    broadcastLogAppend(entry) {
-      post({
-        type: "log:append",
-        senderId: currentSelf.memberId,
-        entry,
-      });
-    },
-    broadcastLogUpdate(entry) {
-      post({
-        type: "log:update",
-        senderId: currentSelf.memberId,
-        entry,
-      });
-    },
-    broadcastCampaignUpdate(campaign) {
-      post({
-        type: "campaign:update",
-        senderId: currentSelf.memberId,
-        campaign,
-      });
-    },
-    broadcastCharacterUpsert(character) {
-      post({
-        type: "character:upsert",
-        senderId: currentSelf.memberId,
-        character,
-      });
-    },
-    broadcastCharacterDelete(characterId) {
-      post({
-        type: "character:delete",
-        senderId: currentSelf.memberId,
-        characterId,
       });
     },
     disconnect() {

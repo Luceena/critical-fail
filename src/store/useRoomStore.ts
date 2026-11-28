@@ -20,12 +20,16 @@ import { getRuntimeMode } from "@/lib/supabase";
 import type {
   CampaignCharacter,
   CampaignSummary,
+  EphemeralRulerState,
+  MapPingEvent,
   MemberRole,
   RollLogPayload,
   RollVisibility,
   RoomLogEntry,
   RoomParticipant,
   RuntimeMode,
+  TacticalPointFeet,
+  TacticalScene,
   WeaponMastery,
 } from "@/types";
 
@@ -46,13 +50,35 @@ export interface RoomCharacterSyncHooks {
   onRemoteCharacterDelete: (characterId: string) => void;
 }
 
+export interface RoomSceneSyncHooks {
+  onRemoteTokenDrag: (
+    sceneId: string,
+    tokenId: string,
+    position: TacticalPointFeet,
+  ) => void;
+  onRemoteRulerMove: (
+    senderId: string,
+    sceneId: string,
+    ruler: EphemeralRulerState | null,
+  ) => void;
+  onRemoteMapPing: (sceneId: string, ping: MapPingEvent) => void;
+  onRemoteSceneUpdate: (scene: TacticalScene) => void;
+  onRemoteSceneActivate: (sceneId: string) => void;
+  onRemoteSceneDelete: (sceneId: string) => void;
+}
+
 let activeTransport: RoomTransportConnection | null = null;
 let characterSyncHooks: RoomCharacterSyncHooks | null = null;
+let sceneSyncHooks: RoomSceneSyncHooks | null = null;
 
 export function registerRoomCharacterSyncHooks(
   hooks: RoomCharacterSyncHooks,
 ): void {
   characterSyncHooks = hooks;
+}
+
+export function registerRoomSceneSyncHooks(hooks: RoomSceneSyncHooks): void {
+  sceneSyncHooks = hooks;
 }
 
 export function broadcastCharacterUpsertToRoom(
@@ -63,6 +89,40 @@ export function broadcastCharacterUpsertToRoom(
 
 export function broadcastCharacterDeleteToRoom(characterId: string): void {
   activeTransport?.broadcastCharacterDelete(characterId);
+}
+
+export function broadcastTokenDragToRoom(
+  sceneId: string,
+  tokenId: string,
+  position: TacticalPointFeet,
+): void {
+  activeTransport?.broadcastTokenDragThrottled(sceneId, tokenId, position);
+}
+
+export function broadcastRulerMoveToRoom(
+  sceneId: string,
+  ruler: EphemeralRulerState | null,
+): void {
+  activeTransport?.broadcastRulerMoveThrottled(sceneId, ruler);
+}
+
+export function broadcastMapPingToRoom(
+  sceneId: string,
+  ping: MapPingEvent,
+): void {
+  activeTransport?.broadcastMapPing(sceneId, ping);
+}
+
+export function broadcastSceneUpdateToRoom(scene: TacticalScene): void {
+  activeTransport?.broadcastSceneUpdate(scene);
+}
+
+export function broadcastSceneActivateToRoom(sceneId: string): void {
+  activeTransport?.broadcastSceneActivate(sceneId);
+}
+
+export function broadcastSceneDeleteToRoom(sceneId: string): void {
+  activeTransport?.broadcastSceneDelete(sceneId);
 }
 
 export interface RoomState {
@@ -152,6 +212,24 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       },
       onCharacterDelete: (characterId) => {
         characterSyncHooks?.onRemoteCharacterDelete(characterId);
+      },
+      onTokenDrag: (sceneId, tokenId, position) => {
+        sceneSyncHooks?.onRemoteTokenDrag(sceneId, tokenId, position);
+      },
+      onRulerMove: (senderId, sceneId, ruler) => {
+        sceneSyncHooks?.onRemoteRulerMove(senderId, sceneId, ruler);
+      },
+      onMapPing: (sceneId, ping) => {
+        sceneSyncHooks?.onRemoteMapPing(sceneId, ping);
+      },
+      onSceneUpdate: (scene) => {
+        sceneSyncHooks?.onRemoteSceneUpdate(scene);
+      },
+      onSceneActivate: (sceneId) => {
+        sceneSyncHooks?.onRemoteSceneActivate(sceneId);
+      },
+      onSceneDelete: (sceneId) => {
+        sceneSyncHooks?.onRemoteSceneDelete(sceneId);
       },
       onConnectionStateChange: (connectionState) => {
         set({ connectionState });

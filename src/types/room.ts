@@ -1,4 +1,5 @@
 import type { RollResult } from "@/engine/dice";
+import type { AreaShapeKind } from "@/engine/grid";
 import type {
   AbilityKey,
   CharacterClassKey,
@@ -11,6 +12,7 @@ import type {
   RollMode,
   RollVisibility,
   SkillKey,
+  TacticalPointFeet,
   TokenSummary,
   WeaponCategory,
   WeaponMastery,
@@ -143,19 +145,126 @@ export interface CampaignCharacter {
   updatedAt: string;
 }
 
+// ============================================================================
+// Cenas Táticas, Tokens, Áreas 5.5e e Fog of War (Fase 4)
+// ============================================================================
+
+export type SceneBackdropTheme = "crypt" | "forest" | "arcane" | "tavern";
+
+export type TokenDisposition = "ally" | "hostile" | "neutral";
+
+export type FogShapeOperation =
+  | {
+      id: string;
+      mode: "reveal" | "cover";
+      shape: "rect";
+      xFeet: number;
+      yFeet: number;
+      widthFeet: number;
+      heightFeet: number;
+    }
+  | {
+      id: string;
+      mode: "reveal" | "cover";
+      shape: "polygon";
+      /** Pares `[x1, y1, x2, y2, ...]` em pés canônicos. */
+      pointsFeet: number[];
+    }
+  | {
+      id: string;
+      mode: "reveal" | "cover";
+      shape: "brush";
+      /** Traço `[x1, y1, x2, y2, ...]` em pés canônicos. */
+      pointsFeet: number[];
+      radiusFeet: number;
+    };
+
 /**
  * Estrutura JSONB tipada de Fog of War de uma cena na tabela `scenes`.
  */
 export interface FogStateData {
   enabled: boolean;
+  baseState?: "covered" | "revealed";
+  operations?: FogShapeOperation[];
   revealedCells: string[];
 }
 
 /**
- * Estrutura JSONB tipada de tokens posicionados em uma cena na tabela `scenes`.
+ * Token posicionado no mapa tático, podendo estar vinculado a um `CampaignCharacter`.
+ */
+export interface SceneToken extends TokenSummary {
+  characterId?: string | null;
+  disposition: TokenDisposition;
+  color: string;
+  avatarUrl?: string | null;
+  hiddenFromPlayers?: boolean;
+  isConcentrating?: boolean;
+  ownerMemberId?: string | null;
+}
+
+/**
+ * Template de Área de Efeito D&D 5.5e posicionado sobre o mapa.
+ */
+export interface PlacedAreaTemplate {
+  id: string;
+  kind: AreaShapeKind;
+  label?: string;
+  color: string;
+  originFeet: TacticalPointFeet;
+  sizeFeet: number;
+  widthFeet?: number;
+  rotationDeg: number;
+  attachedTokenId?: string | null;
+}
+
+/**
+ * Estrutura JSONB tipada de tokens e elementos táticos na tabela `scenes`.
  */
 export interface TokensStateData {
-  tokens: TokenSummary[];
+  tokens: SceneToken[];
+  templates?: PlacedAreaTemplate[];
+  backdropTheme?: SceneBackdropTheme;
+  gridOpacity?: number;
+  gridColor?: string;
+  mapWidthFeet?: number;
+  mapHeightFeet?: number;
+}
+
+/**
+ * Entidade completa de cena tática (1:1 com a tabela `scenes` do Drizzle ORM).
+ */
+export interface TacticalScene {
+  id: string;
+  campaignId: string;
+  name: string;
+  mapImageUrl: string | null;
+  gridSizePx: number;
+  gridOffsetX: number;
+  gridOffsetY: number;
+  fogState: FogStateData;
+  tokensState: TokensStateData;
+}
+
+/**
+ * Estado efêmero de régua medida ao vivo por um participante (não persistido no banco).
+ */
+export interface EphemeralRulerState {
+  memberId: string;
+  authorName: string;
+  color: string;
+  fromFeet: TacticalPointFeet;
+  toFeet: TacticalPointFeet;
+}
+
+/**
+ * Evento efêmero de Ping visual animado no mapa.
+ */
+export interface MapPingEvent {
+  id: string;
+  authorName: string;
+  color: string;
+  pointFeet: TacticalPointFeet;
+  createdAt: number;
 }
 
 /**

@@ -1,3 +1,4 @@
+import { createDemoCampaignScenes } from "@/engine/demoScenes";
 import { createDemoCampaignCharacters } from "@/engine/presets55e";
 import type {
   CampaignCharacter,
@@ -6,6 +7,7 @@ import type {
   MemberRole,
   RoomLogEntry,
   RoomParticipant,
+  TacticalScene,
 } from "@/types";
 
 export const DEMO_CAMPAIGN_ID = "mesa-demo-55e";
@@ -22,6 +24,8 @@ export const DEMO_CAMPAIGN: CampaignSummary = {
 const CAMPAIGNS_KEY = "tabletop-vtt:campaigns";
 const LOGS_PREFIX = "tabletop-vtt:logs:";
 const CHARACTERS_PREFIX = "tabletop-vtt:characters:";
+const SCENES_PREFIX = "tabletop-vtt:scenes:";
+const ACTIVE_SCENE_PREFIX = "tabletop-vtt:active-scene:";
 const PRESENCE_SNAPSHOT_PREFIX = "tabletop-vtt:presence:";
 const TAB_PARTICIPANT_PREFIX = "tabletop-vtt:tab-member:";
 const TAB_ACTIVE_CHARACTER_PREFIX = "tabletop-vtt:tab-active-char:";
@@ -379,7 +383,64 @@ export function saveTabActiveCharacterId(
   );
 }
 
+export function loadCampaignScenes(campaignId: string): TacticalScene[] {
+  if (!isBrowser()) {
+    return createDemoCampaignScenes(campaignId);
+  }
+
+  const key = `${SCENES_PREFIX}${campaignId}`;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) {
+      const seeded = createDemoCampaignScenes(campaignId);
+      window.localStorage.setItem(key, JSON.stringify(seeded));
+      return seeded;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed as TacticalScene[];
+    }
+    const seeded = createDemoCampaignScenes(campaignId);
+    window.localStorage.setItem(key, JSON.stringify(seeded));
+    return seeded;
+  } catch {
+    return createDemoCampaignScenes(campaignId);
+  }
+}
+
+export function saveCampaignScenes(
+  campaignId: string,
+  scenes: readonly TacticalScene[],
+): void {
+  if (!isBrowser()) {
+    return;
+  }
+  window.localStorage.setItem(
+    `${SCENES_PREFIX}${campaignId}`,
+    JSON.stringify(scenes),
+  );
+}
+
+export function loadCampaignActiveSceneId(campaignId: string): string | null {
+  if (!isBrowser()) {
+    return null;
+  }
+  return window.localStorage.getItem(`${ACTIVE_SCENE_PREFIX}${campaignId}`);
+}
+
+export function saveCampaignActiveSceneId(
+  campaignId: string,
+  sceneId: string,
+): void {
+  if (!isBrowser()) {
+    return;
+  }
+  window.localStorage.setItem(`${ACTIVE_SCENE_PREFIX}${campaignId}`, sceneId);
+}
+
 export const STORAGE_EVENTS = {
   logsPrefix: LOGS_PREFIX,
   charactersPrefix: CHARACTERS_PREFIX,
+  scenesPrefix: SCENES_PREFIX,
+  activeScenePrefix: ACTIVE_SCENE_PREFIX,
 } as const;

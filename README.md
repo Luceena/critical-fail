@@ -13,12 +13,12 @@ Um **Virtual Tabletop (VTT) Web** moderno, tático e ultraleve, projetado para *
 - **Mapa Tático 2D em 5 Camadas (`react-konva`, Client-Only):**
   1. **Mapa & Cenas:** fundos procedurais (*Cripta*, *Floresta*, *Arcano*, *Taverna*) ou upload de mapas comprimidos automaticamente para **WebP** no navegador (`<= 2560px`).
   2. **Grade & Calibrador Visual 3x3:** alinhamento automático arrastando sobre 3x3 quadrados da arte do mapa.
-  3. **Régua, Ping & Áreas 5.5e:** régua em tempo real, Ping animado e templates de `Cone`, `Sphere`, `Cube`, `Line` e **`Emanation`** acoplável a tokens.
-  4. **Tokens Conectados às Fichas:** espelhamento ao vivo de PV, PV Temp, Exaustão, Concentração, anel dourado de turno ativo e badges de condições (duplo-clique abre a ficha!).
+  3. **Régua, Ping & Áreas Automáticas de Magias 5.5e:** régua em tempo real, Ping animado e templates de `Cone`, `Sphere`, `Cube`, `Line` e **`Emanation`** — magias preparadas como *Guardiões Espirituais*, *Bola de Fogo* e *Mãos Flamejantes* acoplam `Emanation` ou armam o posicionamento de área automaticamente no grid ao conjurar (removendo auras de concentração automaticamente se ela terminar!).
+  4. **Tokens Conectados às Fichas (Estilo Roll20):** jogadores podem posicionar seus próprios tokens sem duplicatas (`+ Colocar Token no Mapa`), com espelhamento ao vivo de PV, PV Temp, Exaustão, Concentração, anel dourado de turno ativo e badges de condições (duplo-clique abre a ficha!).
   5. **Fog of War (Névoa de Guerra):** 100% opaca para Jogadores e 55% translúcida para o Mestre, com ferramentas de Retângulo, Polígono e Pincel Circular.
-- **Fichas Interativas, Rastreador de Iniciativa & Escudo do Mestre:**
+- **Fichas Interativas, Turn Order Flutuante & Escudo do Mestre:**
   - 4 personagens prontos de nível 5 (Guerreiro, Maga, Ladino e Clériga), Action Bar viva (Economia de Ação + Poção de Cura como Ação Bônus `2d4 + 2`) e Importar/Exportar JSON.
-  - Rastreador de Iniciativa com segurança de visão para inimigos ocultos (`hiddenFromPlayers`), aplicação de Dano/Cura em lote e disparo automático de card de Salvaguarda de Concentração no chat.
+  - **Turn Order Flutuante (Estilo Roll20):** rolagens de **Iniciativa** na barra ou ficha entram e ordenam automaticamente no painel flutuante (com edição manual do valor, segurança de visão `hiddenFromPlayers` e disparo automático de Salvaguarda de Concentração no chat).
   - **Escudo do Mestre:** Bestiário compatível com SRD 5.2 (5 monstros prontos + criador + Importar/Exportar JSON), Notas Secretas e *Handouts* ilustrados sincronizados em modal para toda a mesa.
 
 ---
@@ -87,3 +87,9 @@ npm run lint       # ESLint (zero uso de any e regras React Hooks)
 npm test           # Suíte de testes unitários no Vitest
 npm run build      # Build otimizado de produção Next.js
 ```
+
+---
+
+## Licença
+
+Distribuído sob a licença **MIT** — consulte o arquivo [`LICENSE`](./LICENSE) para mais detalhes.

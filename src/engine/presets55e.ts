@@ -220,6 +220,22 @@ export const DEMO_WIZARD_SHEET: CharacterSheetData = {
         summaryPtBr: "Truque de ataque mágico à distância (escalado no nível 5).",
       },
       {
+        id: "sp-burning-hands",
+        name: "Mãos Flamejantes",
+        level: 1,
+        concentration: false,
+        saveAbility: "dex",
+        damageFormula: "3d6[fire]",
+        rangeFeet: 15,
+        summaryPtBr:
+          "Cone de chamas de 15 ft; Salvaguarda de DES para metade do dano.",
+        areaTemplate: {
+          kind: "Cone",
+          sizeFeet: 15,
+          color: "#ef4444",
+        },
+      },
+      {
         id: "sp-scorching-ray",
         name: "Raio Ardente",
         level: 2,
@@ -239,6 +255,11 @@ export const DEMO_WIZARD_SHEET: CharacterSheetData = {
         rangeFeet: 150,
         summaryPtBr:
           "Explosão de 20 ft de raio; Salvaguarda de DES para metade do dano.",
+        areaTemplate: {
+          kind: "Sphere",
+          sizeFeet: 20,
+          color: "#f97316",
+        },
       },
       {
         id: "sp-haste",
@@ -507,6 +528,11 @@ export const DEMO_CLERIC_SHEET: CharacterSheetData = {
         rangeFeet: 15,
         summaryPtBr:
           "Concentração · Emanation de 15 ft: reduz deslocamento inimigo pela metade e causa 3d8 radiante (save SAB metade).",
+        areaTemplate: {
+          kind: "Emanation",
+          sizeFeet: 15,
+          color: "#f59e0b",
+        },
       },
     ],
   },

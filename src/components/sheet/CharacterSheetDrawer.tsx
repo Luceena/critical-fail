@@ -39,6 +39,7 @@ import {
   getProficiencyBonus,
   performD20Test,
   serializeCharacterSheetToJson,
+  type AreaShapeKind,
 } from "@/engine";
 import { cn } from "@/lib/utils";
 import {
@@ -172,6 +173,11 @@ export function CharacterSheetDrawer() {
   const [newSpellDamage, setNewSpellDamage] = useState("");
   const [newSpellConc, setNewSpellConc] = useState(false);
   const [newSpellAttack, setNewSpellAttack] = useState(false);
+  const [newSpellAreaKind, setNewSpellAreaKind] = useState<AreaShapeKind | "">(
+    "",
+  );
+  const [newSpellAreaSize, setNewSpellAreaSize] = useState<number>(15);
+  const [newSpellAreaColor, setNewSpellAreaColor] = useState<string>("#f97316");
 
   const [newItemName, setNewItemName] = useState("");
   const [newItemAttune, setNewItemAttune] = useState(false);
@@ -363,6 +369,15 @@ export function CharacterSheetDrawer() {
             ...(newSpellDamage.trim()
               ? { damageFormula: newSpellDamage.trim() }
               : {}),
+            ...(newSpellAreaKind
+              ? {
+                  areaTemplate: {
+                    kind: newSpellAreaKind,
+                    sizeFeet: Math.max(5, newSpellAreaSize),
+                    color: newSpellAreaColor,
+                  },
+                }
+              : {}),
             rangeFeet: 60,
           },
         ],
@@ -370,6 +385,7 @@ export function CharacterSheetDrawer() {
     }));
     setNewSpellName("");
     setNewSpellDamage("");
+    setNewSpellAreaKind("");
   };
 
   const handleAddItem = (event: FormEvent<HTMLFormElement>) => {
@@ -1643,6 +1659,15 @@ export function CharacterSheetDrawer() {
                             Concentração
                           </span>
                         )}
+                        {spell.areaTemplate && (
+                          <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                            {spell.areaTemplate.kind} ·{" "}
+                            {formatDistance(
+                              spell.areaTemplate.sizeFeet,
+                              distanceUnit,
+                            )}
+                          </span>
+                        )}
                       </div>
                       {spell.summaryPtBr && (
                         <p className="mt-1 text-xs text-slate-400">
@@ -1724,6 +1749,56 @@ export function CharacterSheetDrawer() {
                     className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100"
                   />
                 </div>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                  <label className="inline-flex items-center gap-1.5">
+                    <span className="text-slate-400">Área no Grid:</span>
+                    <select
+                      value={newSpellAreaKind}
+                      onChange={(e) =>
+                        setNewSpellAreaKind(
+                          e.target.value as AreaShapeKind | "",
+                        )
+                      }
+                      className="rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-xs text-slate-200"
+                    >
+                      <option value="">Sem área</option>
+                      <option value="Emanation">Emanation</option>
+                      <option value="Sphere">Sphere</option>
+                      <option value="Cone">Cone</option>
+                      <option value="Cube">Cube</option>
+                      <option value="Line">Line</option>
+                    </select>
+                  </label>
+
+                  {newSpellAreaKind && (
+                    <>
+                      <label className="inline-flex items-center gap-1">
+                        <span className="text-slate-400">Tamanho:</span>
+                        <select
+                          value={newSpellAreaSize}
+                          onChange={(e) =>
+                            setNewSpellAreaSize(Number(e.target.value))
+                          }
+                          className="rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-xs text-amber-300"
+                        >
+                          {[5, 10, 15, 20, 30, 60].map((ft) => (
+                            <option key={ft} value={ft}>
+                              {formatDistance(ft, distanceUnit)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <input
+                        type="color"
+                        value={newSpellAreaColor}
+                        onChange={(e) => setNewSpellAreaColor(e.target.value)}
+                        title="Cor da área da magia no grid"
+                        className="h-6 w-8 cursor-pointer rounded border border-slate-700 bg-slate-900"
+                      />
+                    </>
+                  )}
+                </div>
+
                 <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
                   <label className="inline-flex items-center gap-1.5">
                     <input

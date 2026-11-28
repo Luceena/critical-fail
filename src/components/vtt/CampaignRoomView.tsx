@@ -19,7 +19,6 @@ import { ChatRollerPanel } from "@/components/chat";
 import {
   GmScreenDrawer,
   HandoutModal,
-  InitiativeTracker,
   PlayerActionBar,
 } from "@/components/combat";
 import { CharacterSheetDrawer } from "@/components/sheet";
@@ -284,13 +283,10 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
         </div>
       </header>
 
-      {/* Corpo Principal da Sala: Iniciativa + Palco Tático Konva + Action Bar + Chat */}
+      {/* Corpo Principal da Sala: Palco Tático Konva (com Turn Order flutuante) + Action Bar + Chat */}
       <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-3 lg:flex-row">
         <main className="flex min-h-[560px] min-w-0 flex-1 flex-col gap-2">
-          {/* Rastreador de Iniciativa & Automação de Dano/Condições */}
-          <InitiativeTracker />
-
-          {/* Palco Tático 2D Completo (5 Camadas Konva Client-Only) */}
+          {/* Palco Tático 2D Completo (5 Camadas Konva Client-Only + Turn Order Flutuante) */}
           <TacticalMapStage />
 
           {/* Action Bar Viva conectada ao Personagem Ativo */}

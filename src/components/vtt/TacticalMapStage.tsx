@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import dynamic from "next/dynamic";
+import { InitiativeTracker } from "@/components/combat/InitiativeTracker";
 import { useSceneStore } from "@/store";
 import type { TacticalPointFeet } from "@/types";
 import {
@@ -14,7 +15,7 @@ const DynamicTacticalMapStageInner = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="flex min-h-[380px] w-full flex-1 items-center justify-center rounded-xl border border-slate-800 bg-[#05070d] font-mono text-xs text-slate-400">
+      <div className="flex min-h-[420px] w-full flex-1 items-center justify-center rounded-xl border border-slate-800 bg-[#05070d] font-mono text-xs text-slate-400">
         Inicializando palco tático Konva 2D (client-only)...
       </div>
     ),
@@ -51,7 +52,7 @@ export function TacticalMapStage() {
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+    <div className="relative flex min-h-0 flex-1 flex-col gap-2">
       <TacticalMapToolbar
         camera={camera}
         onResetCamera={() => setCamera(DEFAULT_CAMERA)}
@@ -60,15 +61,20 @@ export function TacticalMapStage() {
         onCancelPolygon={handleCancelPolygon}
       />
 
-      <DynamicTacticalMapStageInner
-        camera={camera}
-        onCameraChange={setCamera}
-        polygonVerticesFeet={polygonVerticesFeet}
-        onAddPolygonVertex={(pt) =>
-          setPolygonVerticesFeet((prev) => [...prev, pt])
-        }
-        onFinishPolygon={handleFinishPolygon}
-      />
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {/* Contador de Iniciativa Flutuante estilo Turn Order do Roll20 */}
+        <InitiativeTracker />
+
+        <DynamicTacticalMapStageInner
+          camera={camera}
+          onCameraChange={setCamera}
+          polygonVerticesFeet={polygonVerticesFeet}
+          onAddPolygonVertex={(pt) =>
+            setPolygonVerticesFeet((prev) => [...prev, pt])
+          }
+          onFinishPolygon={handleFinishPolygon}
+        />
+      </div>
     </div>
   );
 }

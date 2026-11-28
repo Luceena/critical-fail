@@ -14,6 +14,11 @@ import {
   saveCampaignActiveSceneId,
   saveCampaignScenes,
 } from "@/lib/realtime";
+import {
+  deleteSceneFromSupabase,
+  updateCampaignActiveSceneInSupabase,
+  upsertSceneToSupabase,
+} from "@/lib/supabase";
 import type {
   CampaignCharacter,
   EphemeralRulerState,
@@ -57,6 +62,19 @@ export interface TemplateDraftConfig {
   color: string;
   label: string;
   attachedTokenId: string | null;
+  casterCharacterId?: string | null;
+  concentrationLinked?: boolean;
+}
+
+export interface CameraFocusRequest {
+  pointFeet: TacticalPointFeet;
+  tick: number;
+}
+
+export interface AttachEmanationOptions {
+  casterCharacterId?: string | null;
+  concentrationLinked?: boolean;
+  replaceCasterConcentration?: boolean;
 }
 
 export interface SceneStoreState {
@@ -74,14 +92,26 @@ export interface SceneStoreState {
   selectedTokenId: string | null;
   distanceMode: DistanceMeasurementMode;
   templateDraft: TemplateDraftConfig;
+  pendingSpellAreaPrompt: string | null;
   fogBrushRadiusFeet: number;
   cameraResetTick: number;
+  cameraFocusRequest: CameraFocusRequest | null;
 
   initCampaignScenes: (campaignId: string) => void;
   setActiveTool: (tool: MapTool) => void;
   setSelectedTokenId: (tokenId: string | null) => void;
+  focusOnToken: (tokenId: string) => void;
   setDistanceMode: (mode: DistanceMeasurementMode) => void;
   setTemplateDraft: (patch: Partial<TemplateDraftConfig>) => void;
+  armSpellAreaTemplate: (params: {
+    spellName: string;
+    kind: AreaShapeKind;
+    sizeFeet: number;
+    color?: string;
+    casterCharacterId: string;
+    concentrationLinked: boolean;
+  }) => void;
+  cancelSpellAreaPrompt: () => void;
   setFogBrushRadiusFeet: (radiusFeet: number) => void;
   triggerCameraReset: () => void;
 
@@ -104,7 +134,7 @@ export interface SceneStoreState {
   addTokenFromCharacter: (
     character: CampaignCharacter,
     position?: TacticalPointFeet,
-  ) => void;
+  ) => SceneToken | null;
   addCustomToken: (params: {
     name: string;
     sizeFeet: number;
@@ -134,8 +164,13 @@ export interface SceneStoreState {
     radiusFeet: number,
     label?: string,
     color?: string,
+    options?: AttachEmanationOptions,
   ) => void;
   removeAreaTemplate: (templateId: string) => void;
+  syncCharacterConcentrationOnScene: (
+    characterId: string,
+    isConcentrating: boolean,
+  ) => void;
 
   // Fog of War (Mestre)
   setFogEnabled: (enabled: boolean) => void;
@@ -143,6 +178,21 @@ export interface SceneStoreState {
   revealAllFog: () => void;
   appendFogOperation: (operation: FogShapeOperation) => void;
 }
+
+const CLASS_TOKEN_COLORS: Readonly<Record<string, string>> = {
+  fighter: "#f59e0b",
+  wizard: "#38bdf8",
+  rogue: "#10b981",
+  cleric: "#eab308",
+  paladin: "#facc15",
+  ranger: "#22c55e",
+  barbarian: "#ef4444",
+  bard: "#ec4899",
+  druid: "#84cc16",
+  monk: "#14b8a6",
+  sorcerer: "#a855f7",
+  warlock: "#8b5cf6",
+};
 
 export const useSceneStore = create<SceneStoreState>((set, get) => ({
   campaignId: null,
@@ -164,9 +214,13 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     color: "#f59e0b",
     label: "Bola de Fogo",
     attachedTokenId: null,
+    casterCharacterId: null,
+    concentrationLinked: false,
   },
+  pendingSpellAreaPrompt: null,
   fogBrushRadiusFeet: 15,
   cameraResetTick: 0,
+  cameraFocusRequest: null,
 
   initCampaignScenes: (campaignId: string) => {
     const loaded = loadCampaignScenes(campaignId);
@@ -186,16 +240,80 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       remoteRulers: {},
       pings: [],
       selectedTokenId: null,
+      pendingSpellAreaPrompt: null,
+      cameraFocusRequest: null,
     });
   },
 
-  setActiveTool: (activeTool) => set({ activeTool }),
+  setActiveTool: (activeTool) =>
+    set((state) => ({
+      activeTool,
+      pendingSpellAreaPrompt:
+        activeTool === "template" ? state.pendingSpellAreaPrompt : null,
+    })),
+
   setSelectedTokenId: (selectedTokenId) => set({ selectedTokenId }),
+
+  focusOnToken: (tokenId) => {
+    const { scenes, activeSceneId } = get();
+    const activeScene =
+      scenes.find((s) => s.id === activeSceneId) ?? scenes[0] ?? null;
+    const tok = activeScene?.tokensState.tokens.find((t) => t.id === tokenId);
+    if (!tok) {
+      return;
+    }
+    set({
+      selectedTokenId: tok.id,
+      cameraFocusRequest: {
+        pointFeet: getTokenCenterFeet(tok.position, tok.sizeFeet),
+        tick: Date.now(),
+      },
+    });
+  },
+
   setDistanceMode: (distanceMode) => set({ distanceMode }),
+
   setTemplateDraft: (patch) =>
     set((state) => ({
       templateDraft: { ...state.templateDraft, ...patch },
     })),
+
+  armSpellAreaTemplate: ({
+    spellName,
+    kind,
+    sizeFeet,
+    color,
+    casterCharacterId,
+    concentrationLinked,
+  }) => {
+    set((state) => ({
+      activeTool: "template",
+      pendingSpellAreaPrompt: spellName,
+      templateDraft: {
+        ...state.templateDraft,
+        kind,
+        sizeFeet: Math.max(5, sizeFeet),
+        widthFeet: 5,
+        color: color ?? "#f97316",
+        label: spellName,
+        attachedTokenId: null,
+        casterCharacterId,
+        concentrationLinked,
+      },
+    }));
+  },
+
+  cancelSpellAreaPrompt: () =>
+    set((state) => ({
+      activeTool: "select",
+      pendingSpellAreaPrompt: null,
+      templateDraft: {
+        ...state.templateDraft,
+        casterCharacterId: null,
+        concentrationLinked: false,
+      },
+    })),
+
   setFogBrushRadiusFeet: (fogBrushRadiusFeet) => set({ fogBrushRadiusFeet }),
   triggerCameraReset: () =>
     set((state) => ({ cameraResetTick: state.cameraResetTick + 1 })),
@@ -209,8 +327,10 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     set({
       activeSceneId: sceneId,
       selectedTokenId: null,
+      pendingSpellAreaPrompt: null,
       ephemeralTokenPositions: {},
     });
+    void updateCampaignActiveSceneInSupabase(campaignId, sceneId);
     broadcastSceneActivateToRoom(sceneId);
   },
 
@@ -251,6 +371,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       activeSceneId: created.id,
       selectedTokenId: null,
     });
+    void upsertSceneToSupabase(created);
+    void updateCampaignActiveSceneInSupabase(targetCampaign, created.id);
     broadcastSceneUpdateToRoom(created);
     broadcastSceneActivateToRoom(created.id);
     return created;
@@ -270,6 +392,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       saveCampaignActiveSceneId(campaignId, nextActive);
     }
     set({ scenes: nextScenes, activeSceneId: nextActive });
+    void deleteSceneFromSupabase(sceneId);
+    void updateCampaignActiveSceneInSupabase(campaignId, nextActive);
     broadcastSceneDeleteToRoom(sceneId);
   },
 
@@ -294,6 +418,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
 
     saveCampaignScenes(campaignId, nextScenes);
     set({ scenes: nextScenes });
+    void upsertSceneToSupabase(updatedScene);
     broadcastSceneUpdateToRoom(updatedScene);
     return updatedScene;
   },
@@ -327,6 +452,30 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 
   addTokenFromCharacter: (character, position) => {
+    const { scenes, activeSceneId } = get();
+    const currentScene = scenes.find((s) => s.id === activeSceneId);
+    if (!currentScene) {
+      return null;
+    }
+
+    // Evita duplicatas acidentais: se já existir token deste personagem na cena ativa, seleciona e centraliza!
+    const existing = currentScene.tokensState.tokens.find(
+      (tok) => tok.characterId === character.id,
+    );
+    if (existing) {
+      set({
+        selectedTokenId: existing.id,
+        cameraFocusRequest: {
+          pointFeet: getTokenCenterFeet(existing.position, existing.sizeFeet),
+          tick: Date.now(),
+        },
+      });
+      return existing;
+    }
+
+    let createdToken: SceneToken | null = null;
+    const self = useRoomStore.getState().self;
+
     get().updateActiveScene((scene) => {
       const existingCount = scene.tokensState.tokens.length;
       const defaultPos = position ?? {
@@ -347,8 +496,11 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
         heroicInspiration: character.sheet.heroicInspiration,
         isConcentrating: character.sheet.isConcentrating,
         disposition: "ally",
-        color: "#f59e0b",
+        color: CLASS_TOKEN_COLORS[character.sheet.classKey] ?? "#f59e0b",
+        ownerMemberId: character.ownerMemberId ?? self?.memberId ?? null,
       };
+
+      createdToken = newToken;
 
       return {
         ...scene,
@@ -358,6 +510,19 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
         },
       };
     });
+
+    if (createdToken) {
+      const placed: SceneToken = createdToken;
+      set({
+        selectedTokenId: placed.id,
+        cameraFocusRequest: {
+          pointFeet: getTokenCenterFeet(placed.position, placed.sizeFeet),
+          tick: Date.now(),
+        },
+      });
+    }
+
+    return createdToken;
   },
 
   addCustomToken: (params) => {
@@ -524,7 +689,10 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 
   placeAreaTemplate: (originFeet) => {
-    const { templateDraft } = get();
+    const { templateDraft, pendingSpellAreaPrompt } = get();
+    const casterId = templateDraft.casterCharacterId ?? null;
+    const isConc = Boolean(templateDraft.concentrationLinked);
+
     const tpl: PlacedAreaTemplate = {
       id: crypto.randomUUID(),
       kind: templateDraft.kind,
@@ -538,15 +706,40 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
         templateDraft.kind === "Emanation"
           ? templateDraft.attachedTokenId
           : null,
+      casterCharacterId: casterId,
+      concentrationLinked: isConc,
     };
 
-    get().updateActiveScene((scene) => ({
-      ...scene,
-      tokensState: {
-        ...scene.tokensState,
-        templates: [...(scene.tokensState.templates ?? []), tpl],
-      },
-    }));
+    get().updateActiveScene((scene) => {
+      const baseTemplates = (scene.tokensState.templates ?? []).filter(
+        (existing) =>
+          !(
+            isConc &&
+            casterId &&
+            existing.casterCharacterId === casterId &&
+            existing.concentrationLinked
+          ),
+      );
+      return {
+        ...scene,
+        tokensState: {
+          ...scene.tokensState,
+          templates: [...baseTemplates, tpl],
+        },
+      };
+    });
+
+    if (pendingSpellAreaPrompt) {
+      set((state) => ({
+        activeTool: "select",
+        pendingSpellAreaPrompt: null,
+        templateDraft: {
+          ...state.templateDraft,
+          casterCharacterId: null,
+          concentrationLinked: false,
+        },
+      }));
+    }
   },
 
   attachEmanationToToken: (
@@ -554,12 +747,42 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     radiusFeet,
     label = "Emanation",
     color = "#f59e0b",
+    options = {},
   ) => {
     get().updateActiveScene((scene) => {
       const tok = scene.tokensState.tokens.find((t) => t.id === tokenId);
       if (!tok) {
         return scene;
       }
+
+      const casterId = options.casterCharacterId ?? tok.characterId ?? null;
+      const isConc = Boolean(options.concentrationLinked);
+      const shouldDedupe = Boolean(
+        options.replaceCasterConcentration || isConc,
+      );
+
+      const filteredExisting = (scene.tokensState.templates ?? []).filter(
+        (existing) => {
+          if (!shouldDedupe) {
+            return true;
+          }
+          if (
+            casterId &&
+            existing.casterCharacterId === casterId &&
+            existing.concentrationLinked
+          ) {
+            return false;
+          }
+          if (
+            existing.attachedTokenId === tokenId &&
+            existing.kind === "Emanation"
+          ) {
+            return false;
+          }
+          return true;
+        },
+      );
+
       const tpl: PlacedAreaTemplate = {
         id: crypto.randomUUID(),
         kind: "Emanation",
@@ -569,12 +792,14 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
         sizeFeet: Math.max(5, radiusFeet),
         rotationDeg: 0,
         attachedTokenId: tokenId,
+        casterCharacterId: casterId,
+        concentrationLinked: isConc,
       };
       return {
         ...scene,
         tokensState: {
           ...scene.tokensState,
-          templates: [...(scene.tokensState.templates ?? []), tpl],
+          templates: [...filteredExisting, tpl],
         },
       };
     });
@@ -590,6 +815,77 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
         ),
       },
     }));
+  },
+
+  syncCharacterConcentrationOnScene: (characterId, isConcentrating) => {
+    const { scenes, activeSceneId } = get();
+    const activeScene = scenes.find((s) => s.id === activeSceneId);
+    if (!activeScene) {
+      return;
+    }
+
+    const charTokenIds = new Set(
+      activeScene.tokensState.tokens
+        .filter((t) => t.characterId === characterId)
+        .map((t) => t.id),
+    );
+
+    const tokenNeedsSync = activeScene.tokensState.tokens.some(
+      (t) =>
+        t.characterId === characterId &&
+        Boolean(t.isConcentrating) !== isConcentrating,
+    );
+
+    const templates = activeScene.tokensState.templates ?? [];
+    const hasConcTemplatesToRemove =
+      !isConcentrating &&
+      templates.some(
+        (tpl) =>
+          (tpl.casterCharacterId === characterId && tpl.concentrationLinked) ||
+          Boolean(
+            tpl.attachedTokenId &&
+              charTokenIds.has(tpl.attachedTokenId) &&
+              tpl.concentrationLinked !== false,
+          ),
+      );
+
+    if (!tokenNeedsSync && !hasConcTemplatesToRemove) {
+      return;
+    }
+
+    get().updateActiveScene((scene) => {
+      const localCharTokenIds = new Set(
+        scene.tokensState.tokens
+          .filter((t) => t.characterId === characterId)
+          .map((t) => t.id),
+      );
+
+      const nextTokens = scene.tokensState.tokens.map((tok) =>
+        tok.characterId === characterId ? { ...tok, isConcentrating } : tok,
+      );
+
+      const nextTemplates = isConcentrating
+        ? (scene.tokensState.templates ?? [])
+        : (scene.tokensState.templates ?? []).filter(
+            (tpl) =>
+              !(
+                (tpl.casterCharacterId === characterId &&
+                  tpl.concentrationLinked) ||
+                (tpl.attachedTokenId &&
+                  localCharTokenIds.has(tpl.attachedTokenId) &&
+                  tpl.concentrationLinked !== false)
+              ),
+          );
+
+      return {
+        ...scene,
+        tokensState: {
+          ...scene.tokensState,
+          tokens: nextTokens,
+          templates: nextTemplates,
+        },
+      };
+    });
   },
 
   setFogEnabled: (enabled) => {
@@ -641,7 +937,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 }));
 
-// Registra ouvintes Realtime para cenas e eventos efêmeros
+// Registra ouvintes Realtime para cenas, eventos efêmeros e snapshot
 registerRoomSceneSyncHooks({
   onRemoteTokenDrag: (sceneId, tokenId, position) => {
     useSceneStore.setState((state) => {
@@ -692,7 +988,6 @@ registerRoomSceneSyncHooks({
         : [...state.scenes, incomingScene];
       saveCampaignScenes(incomingScene.campaignId, nextScenes);
 
-      // Limpa posições efêmeras que já foram consolidadas no commit da cena
       return {
         scenes: nextScenes,
         ephemeralTokenPositions:
@@ -727,6 +1022,31 @@ registerRoomSceneSyncHooks({
           ? (nextScenes[0]?.id ?? null)
           : state.activeSceneId;
       return { scenes: nextScenes, activeSceneId: nextActive };
+    });
+  },
+  getScenesSnapshot: () => {
+    const s = useSceneStore.getState();
+    return { scenes: s.scenes, activeSceneId: s.activeSceneId };
+  },
+  onApplyScenesSnapshot: (campaignId, scenes, activeSceneId) => {
+    const resolvedActive =
+      scenes.find((sc) => sc.id === activeSceneId)?.id ??
+      scenes[0]?.id ??
+      null;
+    saveCampaignScenes(campaignId, scenes);
+    if (resolvedActive) {
+      saveCampaignActiveSceneId(campaignId, resolvedActive);
+    }
+    useSceneStore.setState((state) => {
+      if (state.campaignId && state.campaignId !== campaignId) {
+        return state;
+      }
+      return {
+        campaignId,
+        scenes,
+        activeSceneId: resolvedActive,
+        ephemeralTokenPositions: {},
+      };
     });
   },
 });

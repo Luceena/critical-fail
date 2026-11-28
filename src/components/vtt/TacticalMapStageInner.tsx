@@ -197,6 +197,7 @@ export default function TacticalMapStageInner({
   const distanceMode = useSceneStore((state) => state.distanceMode);
   const templateDraft = useSceneStore((state) => state.templateDraft);
   const fogBrushRadiusFeet = useSceneStore((state) => state.fogBrushRadiusFeet);
+  const cameraFocusRequest = useSceneStore((state) => state.cameraFocusRequest);
 
   const setSelectedTokenId = useSceneStore((state) => state.setSelectedTokenId);
   const previewTokenDrag = useSceneStore((state) => state.previewTokenDrag);
@@ -217,6 +218,7 @@ export default function TacticalMapStageInner({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<Konva.Stage | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handledFocusTickRef = useRef<number>(0);
 
   const [viewport, setViewport] = useState<{ width: number; height: number }>({
     width: 780,
@@ -374,6 +376,35 @@ export default function TacticalMapStageInner({
     rafId = window.requestAnimationFrame(step);
     return () => window.cancelAnimationFrame(rafId);
   }, [pings.length, pruneExpiredPings]);
+
+  // Centraliza a câmera no token quando solicitado (`addTokenFromCharacter` ou clique no Turn Order)
+  useEffect(() => {
+    if (
+      !cameraFocusRequest ||
+      cameraFocusRequest.tick === handledFocusTickRef.current ||
+      !activeScene
+    ) {
+      return;
+    }
+    handledFocusTickRef.current = cameraFocusRequest.tick;
+    const targetPx = feetToCanvasPx(cameraFocusRequest.pointFeet, {
+      gridSizePx: activeScene.gridSizePx,
+      gridOffsetX: activeScene.gridOffsetX,
+      gridOffsetY: activeScene.gridOffsetY,
+    });
+    onCameraChange({
+      scale: camera.scale,
+      x: Math.round(viewport.width / 2 - targetPx.x * camera.scale),
+      y: Math.round(viewport.height / 2 - targetPx.y * camera.scale),
+    });
+  }, [
+    activeScene,
+    camera.scale,
+    cameraFocusRequest,
+    onCameraChange,
+    viewport.height,
+    viewport.width,
+  ]);
 
   if (!activeScene) {
     return null;
@@ -1097,16 +1128,19 @@ export default function TacticalMapStageInner({
                 draggable={canDrag}
                 onClick={(ev) => {
                   ev.cancelBubble = true;
-                  if (
-                    activeTool === "template" &&
-                    templateDraft.kind === "Emanation"
-                  ) {
-                    attachEmanationToToken(
-                      tok.id,
-                      templateDraft.sizeFeet,
-                      templateDraft.label || `Emanation (${name})`,
-                      templateDraft.color,
-                    );
+                  if (activeTool === "template") {
+                    if (templateDraft.kind === "Emanation") {
+                      attachEmanationToToken(
+                        tok.id,
+                        templateDraft.sizeFeet,
+                        templateDraft.label || `Emanation (${name})`,
+                        templateDraft.color,
+                      );
+                    } else {
+                      placeAreaTemplate(
+                        getTokenCenterFeet(effectivePosFeet, tok.sizeFeet),
+                      );
+                    }
                     return;
                   }
                   setSelectedTokenId(tok.id);

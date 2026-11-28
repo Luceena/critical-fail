@@ -53,6 +53,12 @@ export interface SpellSlotPool {
   max: number;
 }
 
+export interface SpellAreaTemplate {
+  kind: AreaShapeKind;
+  sizeFeet: number;
+  color?: string;
+}
+
 export interface PreparedSpell {
   id: string;
   name: string;
@@ -64,6 +70,7 @@ export interface PreparedSpell {
   damageFormula?: string;
   rangeFeet?: number;
   summaryPtBr?: string;
+  areaTemplate?: SpellAreaTemplate;
 }
 
 export interface SpellcastingState {
@@ -218,6 +225,8 @@ export interface PlacedAreaTemplate {
   widthFeet?: number;
   rotationDeg: number;
   attachedTokenId?: string | null;
+  casterCharacterId?: string | null;
+  concentrationLinked?: boolean;
 }
 
 /**
@@ -362,6 +371,9 @@ export interface RollLogPayload {
     dc: number;
     spellName?: string;
   };
+  /** Metadados auxiliares de autor para reconstrução fiel ao ler de `roll_logs`. */
+  authorId?: string;
+  authorColor?: string;
 }
 
 /**
@@ -374,6 +386,19 @@ export interface CampaignSummary {
   defaultUnit: DistanceUnit;
   activeSceneId: string | null;
   createdAt: string;
+}
+
+/**
+ * Snapshot completo do estado sincronizado da sala (handshake `room:state_snapshot` e hidratação DB).
+ */
+export interface RoomStateSnapshot {
+  campaign: CampaignSummary;
+  characters: CampaignCharacter[];
+  scenes: TacticalScene[];
+  activeSceneId: string | null;
+  encounter: CombatEncounterState;
+  logs: RoomLogEntry[];
+  activeSharedHandout?: CampaignHandout | null;
 }
 
 /**

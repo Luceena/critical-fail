@@ -15,6 +15,7 @@ import {
   createBlankCharacterSheet,
   createFreshActionEconomy,
   getAbilityModifier,
+  getInitiativeModifiersFromConditions,
   parseCharacterSheetFromJson,
   performD20Test,
   rollDice,
@@ -25,6 +26,10 @@ import {
   saveCampaignCharacters,
   saveTabActiveCharacterId,
 } from "@/lib/realtime";
+import {
+  deleteCharacterFromSupabase,
+  upsertCharacterToSupabase,
+} from "@/lib/supabase";
 import type {
   AbilityKey,
   ActionEconomyState,
@@ -36,12 +41,14 @@ import type {
   RollVisibility,
   SkillKey,
 } from "@/types";
+import { useCombatStore } from "./useCombatStore";
 import {
   broadcastCharacterDeleteToRoom,
   broadcastCharacterUpsertToRoom,
   registerRoomCharacterSyncHooks,
   useRoomStore,
 } from "./useRoomStore";
+import { useSceneStore } from "./useSceneStore";
 
 export interface CharacterStoreState {
   campaignId: string | null;
@@ -64,7 +71,7 @@ export interface CharacterStoreState {
   importCharacterJson: (jsonText: string) => CampaignCharacter;
   deleteCharacter: (characterId: string) => void;
 
-  // Ações de Jogo integradas ao Chat da Sala
+  // Ações de Jogo integradas ao Chat e ao Mapa Tático
   rollAbilityCheck: (characterId: string, ability: AbilityKey) => void;
   rollSavingThrow: (
     characterId: string,
@@ -151,26 +158,38 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       return null;
     }
 
-    let updatedRecord: CampaignCharacter | null = null;
-    const nextList = characters.map((char) => {
-      if (char.id !== characterId) {
-        return char;
-      }
-      updatedRecord = {
-        ...char,
-        sheet: updater(char.sheet),
-        updatedAt: new Date().toISOString(),
-      };
-      return updatedRecord;
-    });
-
-    if (!updatedRecord) {
+    const previousRecord = characters.find((c) => c.id === characterId) ?? null;
+    if (!previousRecord) {
       return null;
     }
 
+    const nextSheet = updater(previousRecord.sheet);
+    const updatedRecord: CampaignCharacter = {
+      ...previousRecord,
+      sheet: nextSheet,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const nextList = characters.map((char) =>
+      char.id === characterId ? updatedRecord : char,
+    );
+
     saveCampaignCharacters(campaignId, nextList);
     set({ characters: nextList });
+    void upsertCharacterToSupabase(updatedRecord);
     broadcastCharacterUpsertToRoom(updatedRecord);
+
+    // Se o estado de Concentração mudou (ex.: desmarcou manualmente, falhou save ou caiu a 0 PV),
+    // sincroniza o token e remove automaticamente qualquer template acoplado à concentração!
+    if (previousRecord.sheet.isConcentrating !== nextSheet.isConcentrating) {
+      useSceneStore
+        .getState()
+        .syncCharacterConcentrationOnScene(
+          characterId,
+          nextSheet.isConcentrating,
+        );
+    }
+
     return updatedRecord;
   },
 
@@ -195,6 +214,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       activeCharacterId: created.id,
       isSheetOpen: true,
     });
+    void upsertCharacterToSupabase(created);
     broadcastCharacterUpsertToRoom(created);
     return created;
   },
@@ -221,6 +241,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       saveTabActiveCharacterId(campaignId, nextActive);
     }
     set({ characters: nextList, activeCharacterId: nextActive });
+    void deleteCharacterFromSupabase(characterId);
     broadcastCharacterDeleteToRoom(characterId);
   },
 
@@ -386,13 +407,30 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       return;
     }
 
+    // Garante vínculo com o token na cena ativa (criando se houver cena ativa e ainda não existir)
+    const sceneStore = useSceneStore.getState();
+    const activeScene = sceneStore.scenes.find(
+      (s) => s.id === sceneStore.activeSceneId,
+    );
+    const linkedToken = activeScene
+      ? (activeScene.tokensState.tokens.find(
+          (t) => t.characterId === characterId,
+        ) ?? sceneStore.addTokenFromCharacter(char))
+      : null;
+
+    const condMods = getInitiativeModifiersFromConditions(
+      linkedToken?.conditions ?? [],
+    );
+
     const initBonus = calculateInitiativeBonus(char.sheet);
     const test = performD20Test({
       kind: "ability_check",
       abilityModifier: initBonus,
       exhaustion: char.sheet.exhaustion,
-      advantageCount: sheetRollMode === "advantage" ? 1 : 0,
-      disadvantageCount: sheetRollMode === "disadvantage" ? 1 : 0,
+      advantageCount:
+        (sheetRollMode === "advantage" ? 1 : 0) + condMods.advantageCount,
+      disadvantageCount:
+        (sheetRollMode === "disadvantage" ? 1 : 0) + condMods.disadvantageCount,
     });
 
     useRoomStore.getState().sendRoll({
@@ -407,6 +445,13 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
         exhaustion: test.exhaustion,
         exhaustionPenalty: test.exhaustionPenalty,
       },
+    });
+
+    // Registra/atualiza automaticamente no Contador de Iniciativa (Turn Order) e abre o painel!
+    useCombatStore.getState().upsertCharacterInitiative({
+      character: char,
+      initiativeTotal: test.total,
+      tokenId: linkedToken?.id ?? null,
     });
   },
 
@@ -460,12 +505,18 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       return;
     }
 
-    const spellStats = calculateSpellcastingStats(char.sheet);
+    // Se iniciar uma nova magia de concentração, limpa eventuais templates da concentração anterior
+    if (spell.concentration && char.sheet.isConcentrating) {
+      useSceneStore
+        .getState()
+        .syncCharacterConcentrationOnScene(characterId, false);
+    }
 
+    const spellStats = calculateSpellcastingStats(char.sheet);
     const spellCircle = spell.level;
 
     // Gasta espaço de magia se for de 1º a 9º círculo e marca Concentração se exigido
-    get().updateCharacterSheet(characterId, (prev) => {
+    const updatedChar = get().updateCharacterSheet(characterId, (prev) => {
       const nextSlots = { ...prev.spellcasting.slots };
       if (spellCircle !== 0) {
         const currentPool = nextSlots[spellCircle];
@@ -500,6 +551,55 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
         },
       };
     });
+
+    // Sincroniza flag de concentração no token caso tenha acabado de ligar concentração
+    if (spell.concentration) {
+      useSceneStore
+        .getState()
+        .syncCharacterConcentrationOnScene(characterId, true);
+    }
+
+    // Automação espacial de magias de área no grid (Emanation acoplada ou Template armado)
+    if (spell.areaTemplate) {
+      const sceneStore = useSceneStore.getState();
+      if (spell.areaTemplate.kind === "Emanation") {
+        const effectiveChar = updatedChar ?? char;
+        const activeScene = sceneStore.scenes.find(
+          (s) => s.id === sceneStore.activeSceneId,
+        );
+        const targetToken = activeScene
+          ? (activeScene.tokensState.tokens.find(
+              (t) => t.characterId === characterId,
+            ) ?? sceneStore.addTokenFromCharacter(effectiveChar))
+          : null;
+
+        if (targetToken) {
+          sceneStore.attachEmanationToToken(
+            targetToken.id,
+            spell.areaTemplate.sizeFeet,
+            `${spell.name} (Emanation)`,
+            spell.areaTemplate.color ?? "#f59e0b",
+            {
+              casterCharacterId: characterId,
+              concentrationLinked: spell.concentration,
+              replaceCasterConcentration: true,
+            },
+          );
+        }
+      } else {
+        sceneStore.armSpellAreaTemplate({
+          spellName: spell.name,
+          kind: spell.areaTemplate.kind,
+          sizeFeet: spell.areaTemplate.sizeFeet,
+          color: spell.areaTemplate.color,
+          casterCharacterId: characterId,
+          concentrationLinked: spell.concentration,
+        });
+        if (get().isSheetOpen) {
+          set({ isSheetOpen: false });
+        }
+      }
+    }
 
     if (spell.isAttackRoll && spellStats) {
       const test = performD20Test({
@@ -612,7 +712,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       ...prev,
       hpCurrent: dmgResult.hpCurrent,
       hpTemp: dmgResult.hpTemp,
-      // Se caiu a 0 PV, perde concentração imediatamente
+      // Se caiu a 0 PV, perde concentração imediatamente (e updateCharacterSheet remove templates acoplados)
       isConcentrating: dmgResult.droppedToZeroHp ? false : prev.isConcentrating,
       concentratingSpellName: dmgResult.droppedToZeroHp
         ? undefined
@@ -786,6 +886,29 @@ registerRoomCharacterSyncHooks({
           ? (nextList[0]?.id ?? null)
           : state.activeCharacterId;
       return { characters: nextList, activeCharacterId: nextActive };
+    });
+  },
+  getCharactersSnapshot: () => useCharacterStore.getState().characters,
+  onApplyCharactersSnapshot: (campaignId, characters) => {
+    saveCampaignCharacters(campaignId, characters);
+    useCharacterStore.setState((state) => {
+      if (state.campaignId && state.campaignId !== campaignId) {
+        return state;
+      }
+      const savedTabCharId = loadTabActiveCharacterId(campaignId);
+      const nextActive =
+        characters.find((c) => c.id === state.activeCharacterId)?.id ??
+        characters.find((c) => c.id === savedTabCharId)?.id ??
+        characters[0]?.id ??
+        null;
+      if (nextActive) {
+        saveTabActiveCharacterId(campaignId, nextActive);
+      }
+      return {
+        campaignId,
+        characters,
+        activeCharacterId: nextActive,
+      };
     });
   },
 });

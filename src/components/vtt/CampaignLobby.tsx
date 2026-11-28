@@ -31,7 +31,11 @@ import {
   saveCampaignSummary,
   saveTabParticipant,
 } from "@/lib/realtime";
-import { getRuntimeMode } from "@/lib/supabase";
+import {
+  fetchCampaignByIdOrInviteFromSupabase,
+  getRuntimeMode,
+  upsertCampaignToSupabase,
+} from "@/lib/supabase";
 import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/store/usePreferencesStore";
 import type { CampaignSummary, DistanceUnit, MemberRole } from "@/types";
@@ -130,6 +134,7 @@ export function CampaignLobby() {
 
   const handleQuickDemo = () => {
     saveCampaignSummary(DEMO_CAMPAIGN);
+    void upsertCampaignToSupabase(DEMO_CAMPAIGN);
     // Não força papel fixo caso o usuário queira abrir rápido como Mestre na aba 1
     enterCampaignRoom(DEMO_CAMPAIGN_ID, "Mestre", "gm");
   };
@@ -148,11 +153,12 @@ export function CampaignLobby() {
     };
 
     saveCampaignSummary(created);
+    void upsertCampaignToSupabase(created);
     setDistanceUnit(newDefaultUnit);
     enterCampaignRoom(created.id, creatorName, "gm");
   };
 
-  const handleJoinCampaign = (event: FormEvent<HTMLFormElement>) => {
+  const handleJoinCampaign = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const raw = joinCodeOrId.trim();
     if (!raw) {
@@ -161,6 +167,14 @@ export function CampaignLobby() {
     }
 
     setJoinError(null);
+    if (runtimeMode === "supabase") {
+      const remoteMatched = await fetchCampaignByIdOrInviteFromSupabase(raw);
+      if (remoteMatched) {
+        saveCampaignSummary(remoteMatched);
+        enterCampaignRoom(remoteMatched.id, joinDisplayName, joinRole);
+        return;
+      }
+    }
     const matched = findCampaignByIdOrCode(raw);
     const targetId = matched ? matched.id : raw.toLowerCase();
     enterCampaignRoom(targetId, joinDisplayName, joinRole);

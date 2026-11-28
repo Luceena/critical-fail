@@ -1,13 +1,14 @@
+import { sql } from "drizzle-orm";
 import {
   integer,
   jsonb,
   pgTable,
   text,
   timestamp,
-  uuid,
 } from "drizzle-orm/pg-core";
 import type {
   CharacterSheetData,
+  CombatEncounterState,
   DistanceUnit,
   FogStateData,
   LogEntryKind,
@@ -19,16 +20,20 @@ import type {
 
 /**
  * Tabela `campaigns` — Campanhas/mesas criadas no TableTop VTT.
+ * Usa `text` em IDs e chaves estrangeiras para suportar tanto UUIDs quanto slugs legíveis (`mesa-demo-55e`).
  */
 export const campaigns = pgTable("campaigns", {
-  id: uuid("id").defaultRandom().primaryKey(),
+  id: text("id")
+    .default(sql`gen_random_uuid()::text`)
+    .primaryKey(),
   name: text("name").notNull(),
   inviteCode: text("invite_code").notNull().unique(),
   defaultUnit: text("default_unit")
     .$type<DistanceUnit>()
     .notNull()
     .default("ft"),
-  activeSceneId: uuid("active_scene_id"),
+  activeSceneId: text("active_scene_id"),
+  encounterState: jsonb("encounter_state").$type<CombatEncounterState>(),
   createdAt: timestamp("created_at", { withTimezone: true })
     .defaultNow()
     .notNull(),
@@ -38,8 +43,10 @@ export const campaigns = pgTable("campaigns", {
  * Tabela `campaign_members` — Participantes registrados na campanha (Mestre e Jogadores).
  */
 export const campaignMembers = pgTable("campaign_members", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  campaignId: uuid("campaign_id")
+  id: text("id")
+    .default(sql`gen_random_uuid()::text`)
+    .primaryKey(),
+  campaignId: text("campaign_id")
     .notNull()
     .references(() => campaigns.id, { onDelete: "cascade" }),
   displayName: text("display_name").notNull(),
@@ -54,13 +61,13 @@ export const campaignMembers = pgTable("campaign_members", {
  * Tabela `characters` — Fichas de personagens e criaturas (D&D 5.5e) em JSONB tipado.
  */
 export const characters = pgTable("characters", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  campaignId: uuid("campaign_id")
+  id: text("id")
+    .default(sql`gen_random_uuid()::text`)
+    .primaryKey(),
+  campaignId: text("campaign_id")
     .notNull()
     .references(() => campaigns.id, { onDelete: "cascade" }),
-  ownerMemberId: uuid("owner_member_id").references(() => campaignMembers.id, {
-    onDelete: "set null",
-  }),
+  ownerMemberId: text("owner_member_id"),
   name: text("name").notNull(),
   sheetData: jsonb("sheet_data").$type<CharacterSheetData>().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true })
@@ -72,8 +79,10 @@ export const characters = pgTable("characters", {
  * Tabela `scenes` — Mapas táticos, alinhamento da grade, Fog of War e estado dos tokens.
  */
 export const scenes = pgTable("scenes", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  campaignId: uuid("campaign_id")
+  id: text("id")
+    .default(sql`gen_random_uuid()::text`)
+    .primaryKey(),
+  campaignId: text("campaign_id")
     .notNull()
     .references(() => campaigns.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
@@ -89,8 +98,10 @@ export const scenes = pgTable("scenes", {
  * Tabela `roll_logs` — Histórico persistido de chat e rolagens com controle de visibilidade.
  */
 export const rollLogs = pgTable("roll_logs", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  campaignId: uuid("campaign_id")
+  id: text("id")
+    .default(sql`gen_random_uuid()::text`)
+    .primaryKey(),
+  campaignId: text("campaign_id")
     .notNull()
     .references(() => campaigns.id, { onDelete: "cascade" }),
   authorName: text("author_name").notNull(),

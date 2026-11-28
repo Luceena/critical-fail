@@ -144,6 +144,8 @@ export function createDemoCampaignScenes(campaignId: string): TacticalScene[] {
           sizeFeet: 15,
           rotationDeg: 0,
           attachedTokenId: clericTokenId,
+          casterCharacterId: clericCharId,
+          concentrationLinked: true,
         },
       ],
     },

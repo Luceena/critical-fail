@@ -24,8 +24,10 @@ import {
   saveCampaignGmNotes,
   saveCampaignHandouts,
 } from "@/lib/realtime";
+import { updateCampaignEncounterInSupabase } from "@/lib/supabase";
 import type {
   ActiveCondition,
+  CampaignCharacter,
   CampaignHandout,
   CombatEncounterState,
   CombatantEntry,
@@ -46,6 +48,7 @@ import { useSceneStore } from "./useSceneStore";
 export interface CombatStoreState {
   campaignId: string | null;
   encounter: CombatEncounterState;
+  isTurnOrderOpen: boolean;
   bestiary: MonsterStatBlock[];
   gmNotes: string;
   handouts: CampaignHandout[];
@@ -55,11 +58,20 @@ export interface CombatStoreState {
   initCampaignCombat: (campaignId: string) => void;
   openGmScreen: () => void;
   closeGmScreen: () => void;
+  openTurnOrder: () => void;
+  closeTurnOrder: () => void;
+  toggleTurnOrder: () => void;
 
   // Controle de Encontro e Iniciativa
   startEncounterFromActiveScene: () => void;
   endEncounter: () => void;
   addTokenToEncounter: (tokenId: string) => void;
+  upsertCharacterInitiative: (params: {
+    character: CampaignCharacter;
+    initiativeTotal: number;
+    tokenId: string | null;
+  }) => void;
+  setCombatantInitiative: (combatantId: string, newTotal: number) => void;
   removeCombatant: (combatantId: string) => void;
   rollCombatantInitiative: (combatantId: string) => void;
   rollAllMonstersInitiative: () => void;
@@ -111,6 +123,7 @@ function persistAndSyncEncounter(
 ): void {
   if (campaignId) {
     saveCampaignEncounter(campaignId, encounter);
+    void updateCampaignEncounterInSupabase(campaignId, encounter);
   }
   broadcastCombatUpdateToRoom(encounter);
 }
@@ -124,6 +137,7 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
     activeTurnIndex: 0,
     combatants: [],
   },
+  isTurnOrderOpen: false,
   bestiary: [],
   gmNotes: "",
   handouts: [],
@@ -131,9 +145,11 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   isGmScreenOpen: false,
 
   initCampaignCombat: (campaignId: string) => {
+    const loadedEncounter = loadCampaignEncounter(campaignId);
     set({
       campaignId,
-      encounter: loadCampaignEncounter(campaignId),
+      encounter: loadedEncounter,
+      isTurnOrderOpen: loadedEncounter.active,
       bestiary: loadCampaignBestiary(campaignId),
       gmNotes: loadCampaignGmNotes(campaignId),
       handouts: loadCampaignHandouts(campaignId),
@@ -144,6 +160,10 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
 
   openGmScreen: () => set({ isGmScreenOpen: true }),
   closeGmScreen: () => set({ isGmScreenOpen: false }),
+  openTurnOrder: () => set({ isTurnOrderOpen: true }),
+  closeTurnOrder: () => set({ isTurnOrderOpen: false }),
+  toggleTurnOrder: () =>
+    set((state) => ({ isTurnOrderOpen: !state.isTurnOrderOpen })),
 
   startEncounterFromActiveScene: () => {
     const { campaignId } = get();
@@ -172,7 +192,7 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
           ? linkedChar.sheet.exhaustion
           : tok.exhaustion;
 
-        // Rola iniciativa automática para todos ao iniciar (jogadores podem rerrolar a sua se quiserem)
+        // Rola iniciativa automática para todos ao iniciar (jogadores podem rerrolar ou editar)
         const test = performD20Test({
           kind: "ability_check",
           abilityModifier: dexMod,
@@ -210,7 +230,7 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
       combatants: sorted,
     };
 
-    set({ encounter: nextEncounter });
+    set({ encounter: nextEncounter, isTurnOrderOpen: true });
     persistAndSyncEncounter(campaignId, nextEncounter);
 
     useRoomStore
@@ -240,6 +260,7 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   addTokenToEncounter: (tokenId: string) => {
     const { campaignId, encounter } = get();
     if (encounter.combatants.some((c) => c.tokenId === tokenId)) {
+      set({ isTurnOrderOpen: true });
       return;
     }
 
@@ -292,6 +313,121 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
       sceneId: activeScene?.id ?? encounter.sceneId,
       round: encounter.active ? encounter.round : 1,
       activeTurnIndex: Math.min(encounter.activeTurnIndex, sorted.length - 1),
+      combatants: sorted,
+    };
+
+    set({ encounter: nextEncounter, isTurnOrderOpen: true });
+    persistAndSyncEncounter(campaignId, nextEncounter);
+  },
+
+  upsertCharacterInitiative: ({ character, initiativeTotal, tokenId }) => {
+    const { campaignId, encounter } = get();
+    const sceneState = useSceneStore.getState();
+    const activeScene = sceneState.scenes.find(
+      (s) => s.id === sceneState.activeSceneId,
+    );
+    const linkedToken = tokenId
+      ? activeScene?.tokensState.tokens.find((t) => t.id === tokenId)
+      : activeScene?.tokensState.tokens.find(
+          (t) => t.characterId === character.id,
+        );
+
+    const resolvedTokenId = linkedToken?.id ?? tokenId ?? null;
+    const dexMod = calculateInitiativeBonus(character.sheet);
+
+    const currentActiveId =
+      encounter.active && encounter.combatants.length > 0
+        ? (encounter.combatants[encounter.activeTurnIndex]?.id ?? null)
+        : null;
+
+    const existingIdx = encounter.combatants.findIndex(
+      (c) =>
+        c.characterId === character.id ||
+        (resolvedTokenId !== null && c.tokenId === resolvedTokenId),
+    );
+
+    let nextList: CombatantEntry[];
+    if (existingIdx >= 0) {
+      nextList = encounter.combatants.map((c, idx) =>
+        idx === existingIdx
+          ? {
+              ...c,
+              tokenId: resolvedTokenId ?? c.tokenId,
+              characterId: character.id,
+              name: character.sheet.name,
+              dexModifier: dexMod,
+              initiativeTotal,
+              conditions: linkedToken?.conditions ?? c.conditions,
+              hiddenFromPlayers: Boolean(
+                linkedToken?.hiddenFromPlayers ?? c.hiddenFromPlayers,
+              ),
+            }
+          : c,
+      );
+    } else {
+      const createdEntry: CombatantEntry = {
+        id: crypto.randomUUID(),
+        tokenId: resolvedTokenId,
+        characterId: character.id,
+        name: character.sheet.name,
+        disposition: linkedToken?.disposition ?? "ally",
+        initiativeTotal,
+        dexModifier: dexMod,
+        tieBreakerOrder: encounter.combatants.length,
+        conditions: [...(linkedToken?.conditions ?? [])],
+        hiddenFromPlayers: Boolean(linkedToken?.hiddenFromPlayers),
+      };
+      nextList = [...encounter.combatants, createdEntry];
+    }
+
+    const sorted = sortCombatantsByInitiative(nextList);
+    const preservedIdx = currentActiveId
+      ? Math.max(
+          0,
+          sorted.findIndex((c) => c.id === currentActiveId),
+        )
+      : 0;
+
+    const nextEncounter: CombatEncounterState = {
+      active: true,
+      sceneId: activeScene?.id ?? encounter.sceneId,
+      round: encounter.active ? encounter.round : 1,
+      activeTurnIndex: preservedIdx,
+      combatants: sorted,
+    };
+
+    set({ encounter: nextEncounter, isTurnOrderOpen: true });
+    persistAndSyncEncounter(campaignId, nextEncounter);
+  },
+
+  setCombatantInitiative: (combatantId: string, newTotal: number) => {
+    if (!Number.isFinite(newTotal)) {
+      return;
+    }
+    const cleanTotal = Math.trunc(newTotal);
+    const { campaignId, encounter } = get();
+    if (!encounter.combatants.some((c) => c.id === combatantId)) {
+      return;
+    }
+
+    const currentActiveId =
+      encounter.combatants[encounter.activeTurnIndex]?.id ?? null;
+
+    const sorted = sortCombatantsByInitiative(
+      encounter.combatants.map((c) =>
+        c.id === combatantId ? { ...c, initiativeTotal: cleanTotal } : c,
+      ),
+    );
+    const preservedIdx = currentActiveId
+      ? Math.max(
+          0,
+          sorted.findIndex((c) => c.id === currentActiveId),
+        )
+      : 0;
+
+    const nextEncounter: CombatEncounterState = {
+      ...encounter,
+      activeTurnIndex: preservedIdx,
       combatants: sorted,
     };
 
@@ -591,7 +727,6 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
     const { campaignId, encounter } = get();
     const breaksConc = conditionBreaksConcentration(key);
 
-    // Atualiza no token da cena ativa
     const sceneStore = useSceneStore.getState();
     let linkedCharacterId: string | null = null;
 
@@ -688,11 +823,12 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
     const sceneStore = useSceneStore.getState();
 
     let createdTokenId: string | null = null;
+    let spawnedDisplayName = monster.name;
     sceneStore.updateActiveScene((scene) => {
       const count = scene.tokensState.tokens.filter((t) =>
         t.name.startsWith(monster.name),
       ).length;
-      const displayName =
+      spawnedDisplayName =
         count === 0 ? monster.name : `${monster.name} #${count + 1}`;
       createdTokenId = crypto.randomUUID();
 
@@ -705,7 +841,7 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
             {
               id: createdTokenId,
               characterId: null,
-              name: displayName,
+              name: spawnedDisplayName,
               position: {
                 xFeet: 55 + ((count * 5) % 25),
                 yFeet: 20 + ((count * 5) % 30),
@@ -737,7 +873,7 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
         id: crypto.randomUUID(),
         tokenId: createdTokenId,
         characterId: null,
-        name: monster.name,
+        name: spawnedDisplayName,
         disposition: "hostile",
         initiativeTotal: test.total,
         dexModifier: dexMod,
@@ -881,18 +1017,42 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 }));
 
-// Sincroniza estado de encontro e handouts entre abas / Supabase
+// Sincroniza estado de encontro, handouts e snapshots entre abas / Supabase
 registerRoomCombatSyncHooks({
   onRemoteCombatUpdate: (encounter) => {
     useCombatStore.setState((state) => {
       if (state.campaignId) {
         saveCampaignEncounter(state.campaignId, encounter);
       }
-      return { encounter };
+      return {
+        encounter,
+        isTurnOrderOpen: encounter.active ? true : state.isTurnOrderOpen,
+      };
     });
   },
   onRemoteHandoutShare: (handout) => {
     useCombatStore.setState({ activeSharedHandout: handout });
+  },
+  getCombatSnapshot: () => {
+    const s = useCombatStore.getState();
+    return {
+      encounter: s.encounter,
+      activeSharedHandout: s.activeSharedHandout,
+    };
+  },
+  onApplyCombatSnapshot: (campaignId, encounter, activeSharedHandout) => {
+    saveCampaignEncounter(campaignId, encounter);
+    useCombatStore.setState((state) => {
+      if (state.campaignId && state.campaignId !== campaignId) {
+        return state;
+      }
+      return {
+        campaignId,
+        encounter,
+        isTurnOrderOpen: encounter.active ? true : state.isTurnOrderOpen,
+        ...(activeSharedHandout !== undefined ? { activeSharedHandout } : {}),
+      };
+    });
   },
 });
 

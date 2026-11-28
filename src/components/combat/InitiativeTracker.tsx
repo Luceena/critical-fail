@@ -16,6 +16,7 @@ import {
   Square,
   Swords,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   CONDITIONS_55E,
@@ -40,15 +41,20 @@ export function InitiativeTracker() {
   const scenes = useSceneStore((state) => state.scenes);
   const activeSceneId = useSceneStore((state) => state.activeSceneId);
   const selectedTokenId = useSceneStore((state) => state.selectedTokenId);
-  const setSelectedTokenId = useSceneStore((state) => state.setSelectedTokenId);
+  const focusOnToken = useSceneStore((state) => state.focusOnToken);
 
   const encounter = useCombatStore((state) => state.encounter);
+  const isTurnOrderOpen = useCombatStore((state) => state.isTurnOrderOpen);
+  const closeTurnOrder = useCombatStore((state) => state.closeTurnOrder);
   const startEncounterFromActiveScene = useCombatStore(
     (state) => state.startEncounterFromActiveScene,
   );
   const endEncounter = useCombatStore((state) => state.endEncounter);
   const addTokenToEncounter = useCombatStore(
     (state) => state.addTokenToEncounter,
+  );
+  const setCombatantInitiative = useCombatStore(
+    (state) => state.setCombatantInitiative,
   );
   const removeCombatant = useCombatStore((state) => state.removeCombatant);
   const rollCombatantInitiative = useCombatStore(
@@ -78,6 +84,10 @@ export function InitiativeTracker() {
   const [selectedCondition, setSelectedCondition] =
     useState<ConditionKey>("Prone");
   const [conditionRounds, setConditionRounds] = useState<string>("1");
+
+  if (!isTurnOrderOpen) {
+    return null;
+  }
 
   const activeScene =
     scenes.find((s) => s.id === activeSceneId) ?? scenes[0] ?? null;
@@ -120,21 +130,26 @@ export function InitiativeTracker() {
     setCondTargetTokenId(null);
   };
 
+  const selectedTokenAlreadyInTurnOrder = Boolean(
+    selectedTokenId &&
+      encounter.combatants.some((c) => c.tokenId === selectedTokenId),
+  );
+
   return (
-    <section
-      aria-label="Rastreador de Iniciativa e Condições"
-      className="rounded-xl border border-slate-800/90 bg-slate-950/90 px-3 py-2 shadow-lg backdrop-blur-md"
+    <aside
+      aria-label="Contador de Iniciativa (Turn Order)"
+      className="pointer-events-auto absolute top-3 left-3 z-20 flex max-h-[calc(100%-24px)] w-72 flex-col overflow-hidden rounded-xl border border-slate-700/90 bg-slate-950/92 shadow-2xl backdrop-blur-md sm:w-80"
     >
-      {/* Cabeçalho do Rastreador */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Cabeçalho estilo Turn Order (Roll20) */}
+      <div className="flex items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-900/80 px-3 py-2">
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => setCollapsed((prev) => !prev)}
-            className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-200 hover:text-amber-300"
+            className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-100 hover:text-amber-300"
           >
             <Swords className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-            <span>Iniciativa</span>
+            <span>Turn Order</span>
             {collapsed ? (
               <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
             ) : (
@@ -147,93 +162,108 @@ export function InitiativeTracker() {
               Rodada {projected.round}
             </span>
           ) : (
-            <span className="text-[11px] text-slate-500">
-              Sem combate ativo
-            </span>
-          )}
-
-          {projected.hiddenTurnActive && (
-            <span className="inline-flex items-center gap-1 rounded border border-purple-500/35 bg-purple-950/40 px-2 py-0.5 text-[11px] font-medium text-purple-200">
-              <EyeOff className="h-3 w-3" aria-hidden="true" />
-              Movimentação oculta nas sombras...
-            </span>
+            <span className="text-[11px] text-slate-500">Inativo</span>
           )}
         </div>
 
-        {/* Controles do Mestre / Encontro */}
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          {isGm && !projected.active && (
-            <button
-              type="button"
-              onClick={startEncounterFromActiveScene}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 font-bold text-slate-950 hover:bg-amber-400"
-            >
-              <Play className="h-3 w-3 fill-current" />
-              Iniciar Combate
-            </button>
-          )}
-
-          {isGm && projected.active && (
-            <>
-              <button
-                type="button"
-                onClick={previousTurn}
-                title="Turno anterior"
-                className="cursor-pointer rounded border border-slate-700 bg-slate-900 p-1 text-slate-300 hover:bg-slate-800"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={nextTurn}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 font-bold text-slate-950 hover:bg-amber-400"
-              >
-                Próximo Turno
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={rollAllMonstersInitiative}
-                title="Rolar iniciativa em lote para monstros (respeita Vantagem de Invisible)"
-                className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-800"
-              >
-                <Dices className="h-3 w-3 text-amber-400" />
-                Monstros
-              </button>
-
-              {selectedTokenId && (
-                <button
-                  type="button"
-                  onClick={() => addTokenToEncounter(selectedTokenId)}
-                  title="Adicionar token selecionado à Iniciativa"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-                >
-                  <Plus className="h-3 w-3" />
-                  Token
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={endEncounter}
-                title="Encerrar combate"
-                className="inline-flex cursor-pointer items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25"
-              >
-                <Square className="h-2.5 w-2.5 fill-current" />
-                Encerrar
-              </button>
-            </>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={closeTurnOrder}
+          title="Recolher janela de Iniciativa (reabra pelo botão Iniciativa na barra)"
+          aria-label="Recolher Contador de Iniciativa"
+          className="cursor-pointer rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
       </div>
 
       {!collapsed && (
-        <div className="mt-2.5 space-y-2">
-          {/* Lista Horizontal/Compacta de Combatentes na Ordem */}
+        <div className="flex min-h-0 flex-1 flex-col">
+          {/* Controles do Mestre / Status de Turno */}
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800/80 px-2.5 py-2 text-xs">
+            {isGm && !projected.active && (
+              <button
+                type="button"
+                onClick={startEncounterFromActiveScene}
+                className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 font-bold text-slate-950 hover:bg-amber-400"
+              >
+                <Play className="h-3 w-3 fill-current" />
+                Iniciar Combate na Cena
+              </button>
+            )}
+
+            {!isGm && !projected.active && (
+              <p className="text-[11px] text-slate-400">
+                Clique em <strong className="text-amber-300">Iniciativa</strong>{" "}
+                na Action Bar ou Ficha para entrar automaticamente na ordem!
+              </p>
+            )}
+
+            {isGm && projected.active && (
+              <>
+                <button
+                  type="button"
+                  onClick={previousTurn}
+                  title="Turno anterior"
+                  className="cursor-pointer rounded border border-slate-700 bg-slate-900 p-1 text-slate-300 hover:bg-slate-800"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={nextTurn}
+                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 font-bold text-slate-950 hover:bg-amber-400"
+                >
+                  Próximo Turno
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={rollAllMonstersInitiative}
+                  title="Rolar iniciativa em lote para monstros (respeita Vantagem de Invisible)"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-800"
+                >
+                  <Dices className="h-3 w-3 text-amber-400" />
+                  Monstros
+                </button>
+
+                {selectedTokenId && !selectedTokenAlreadyInTurnOrder && (
+                  <button
+                    type="button"
+                    onClick={() => addTokenToEncounter(selectedTokenId)}
+                    title="Adicionar token selecionado à Iniciativa"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Token
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={endEncounter}
+                  title="Encerrar combate"
+                  aria-label="Encerrar combate"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25"
+                >
+                  <Square className="h-2.5 w-2.5 fill-current" />
+                </button>
+              </>
+            )}
+
+            {projected.hiddenTurnActive && (
+              <span className="inline-flex w-full items-center gap-1 rounded border border-purple-500/35 bg-purple-950/40 px-2 py-1 text-[11px] font-medium text-purple-200">
+                <EyeOff className="h-3 w-3 shrink-0" aria-hidden="true" />
+                Movimentação oculta nas sombras...
+              </span>
+            )}
+          </div>
+
+          {/* Lista Vertical Compacta de Combatentes (Do Maior para o Menor) */}
           {projected.active && projected.visibleCombatants.length > 0 && (
-            <div className="flex gap-2 overflow-x-auto pb-1">
+            <div className="flex-1 space-y-1.5 overflow-y-auto px-2.5 py-2">
               {projected.visibleCombatants.map((combatant) => {
                 const isTurn = projected.activeCombatantId === combatant.id;
                 const tok = combatant.tokenId
@@ -256,25 +286,34 @@ export function InitiativeTracker() {
                 const isChecked = combatant.tokenId
                   ? checkedTokenIds.includes(combatant.tokenId)
                   : false;
+                const canEditInit = isGm || combatant.disposition === "ally";
+                const portraitColor =
+                  tok?.color ??
+                  (combatant.disposition === "hostile"
+                    ? "#ef4444"
+                    : combatant.disposition === "ally"
+                      ? "#10b981"
+                      : "#f59e0b");
 
                 return (
                   <div
                     key={combatant.id}
                     onClick={() => {
                       if (combatant.tokenId) {
-                        setSelectedTokenId(combatant.tokenId);
+                        focusOnToken(combatant.tokenId);
                       }
                     }}
                     className={cn(
-                      "flex min-w-[205px] shrink-0 cursor-pointer flex-col justify-between rounded-lg border p-2 text-xs transition-all",
+                      "cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs transition-all",
                       isTurn
-                        ? "border-amber-400 bg-amber-500/15 shadow-[0_0_14px_rgba(251,191,36,0.2)]"
-                        : "border-slate-800 bg-slate-900/80 hover:border-slate-700",
-                      combatant.hiddenFromPlayers && "opacity-75 border-dashed",
+                        ? "border-l-4 border-amber-400 bg-amber-500/15 shadow-[0_0_14px_rgba(251,191,36,0.18)]"
+                        : "border-slate-800 bg-slate-900/85 hover:border-slate-700",
+                      combatant.hiddenFromPlayers && "border-dashed opacity-75",
                     )}
                   >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <div className="flex min-w-0 items-center gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      {/* Esquerda: Checkbox + Retrato/Iniciais + Nome + PV */}
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
                         {combatant.tokenId && (
                           <input
                             type="checkbox"
@@ -284,76 +323,112 @@ export function InitiativeTracker() {
                               toggleCheckedToken(combatant.tokenId!)
                             }
                             title="Selecionar para Dano/Cura em lote"
-                            className="h-3 w-3 accent-amber-400"
+                            className="h-3 w-3 shrink-0 accent-amber-400"
                           />
                         )}
-                        <span className="truncate font-bold text-slate-100">
-                          {combatant.name}
+
+                        <span
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-slate-950 font-mono text-[10px] font-extrabold text-slate-950"
+                          style={{ backgroundColor: portraitColor }}
+                        >
+                          {combatant.name.slice(0, 2).toUpperCase()}
                         </span>
-                        {combatant.hiddenFromPlayers && (
-                          <EyeOff
-                            className="h-3 w-3 shrink-0 text-purple-400"
-                            aria-label="Oculto dos jogadores"
-                          />
-                        )}
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1">
+                            {isTurn && (
+                              <span className="rounded bg-amber-400 px-1 py-0.2 font-mono text-[9px] font-extrabold text-slate-950">
+                                VEZ
+                              </span>
+                            )}
+                            <span className="truncate font-bold text-slate-100">
+                              {combatant.name}
+                            </span>
+                            {combatant.hiddenFromPlayers && (
+                              <EyeOff
+                                className="h-3 w-3 shrink-0 text-purple-400"
+                                aria-label="Oculto dos jogadores"
+                              />
+                            )}
+                          </div>
+
+                          <div className="mt-0.5 flex items-center gap-2">
+                            <span className="inline-flex items-center gap-1 font-mono text-[10px] text-slate-300">
+                              <Heart className="h-2.5 w-2.5 text-emerald-400" />
+                              {hpCurrent}/{hpMax}
+                              {hpTemp > 0 && (
+                                <span className="text-sky-300">+{hpTemp}</span>
+                              )}
+                            </span>
+
+                            {combatant.tokenId && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setCondTargetTokenId((prev) =>
+                                    prev === combatant.tokenId
+                                      ? null
+                                      : combatant.tokenId,
+                                  );
+                                }}
+                                title="Adicionar Condição D&D 5.5e"
+                                className="cursor-pointer rounded border border-slate-700 bg-slate-950 px-1 py-0.2 text-[9px] text-slate-300 hover:border-amber-400"
+                              >
+                                +Cond
+                              </button>
+                            )}
+
+                            {isGm && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  removeCombatant(combatant.id);
+                                }}
+                                title="Remover da iniciativa"
+                                className="cursor-pointer text-slate-500 hover:text-rose-300"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (isGm || combatant.disposition === "ally") {
-                            rollCombatantInitiative(combatant.id);
-                          }
-                        }}
-                        title="Clique para rerrolar Iniciativa (aplica Vantagem se Invisible)"
-                        className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-300 hover:border-amber-400"
+                      {/* Direita: Número Grande de Iniciativa Editável + Rerrolar */}
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex shrink-0 items-center gap-1"
                       >
-                        {combatant.initiativeTotal}
-                      </button>
-                    </div>
-
-                    {/* PV + Condições */}
-                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
-                      <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-300">
-                        <Heart className="h-3 w-3 text-emerald-400" />
-                        {hpCurrent}/{hpMax}
-                        {hpTemp > 0 && (
-                          <span className="text-sky-300">+{hpTemp}</span>
-                        )}
-                      </span>
-
-                      <div className="flex items-center gap-1">
-                        {combatant.tokenId && (
+                        {canEditInit && (
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setCondTargetTokenId((prev) =>
-                                prev === combatant.tokenId
-                                  ? null
-                                  : combatant.tokenId,
-                              );
-                            }}
-                            title="Adicionar Condição D&D 5.5e"
-                            className="cursor-pointer rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[10px] text-slate-300 hover:border-amber-400"
+                            onClick={() =>
+                              rollCombatantInitiative(combatant.id)
+                            }
+                            title="Rerrolar Iniciativa no d20"
+                            aria-label={`Rerrolar iniciativa de ${combatant.name}`}
+                            className="cursor-pointer rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-amber-300"
                           >
-                            +Cond
+                            <Dices className="h-3.5 w-3.5" />
                           </button>
                         )}
-                        {isGm && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              removeCombatant(combatant.id);
-                            }}
-                            title="Remover da iniciativa"
-                            className="cursor-pointer p-0.5 text-slate-500 hover:text-rose-300"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        )}
+
+                        <input
+                          type="number"
+                          aria-label={`Iniciativa de ${combatant.name}`}
+                          disabled={!canEditInit}
+                          value={combatant.initiativeTotal}
+                          onChange={(e) => {
+                            const parsed = Number(e.target.value);
+                            if (Number.isFinite(parsed)) {
+                              setCombatantInitiative(combatant.id, parsed);
+                            }
+                          }}
+                          title="Valor de Iniciativa (edite manualmente para reordenar)"
+                          className="w-12 rounded-md border border-slate-700 bg-slate-950 px-1 py-1 text-center font-mono text-base font-extrabold text-amber-300 focus:border-amber-400 focus:outline-none disabled:opacity-80"
+                        />
                       </div>
                     </div>
 
@@ -397,30 +472,32 @@ export function InitiativeTracker() {
             </div>
           )}
 
-          {/* Barra Rápida de Dano / Cura / PV Temp + Condição no Token Selecionado ou Marcados */}
+          {/* Barra Rápida Compacta de Dano / Cura / PV Temp + Condição */}
           {targetTokenIds.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-xs">
-              <span className="text-[11px] text-slate-300">
-                Alvos selecionados: <strong>{targetTokenIds.length}</strong>
+            <div className="space-y-1.5 border-t border-slate-800 bg-slate-900/90 p-2 text-xs">
+              <div className="flex items-center justify-between text-[11px] text-slate-300">
+                <span>
+                  Alvos: <strong>{targetTokenIds.length}</strong>
+                </span>
                 {checkedTokenIds.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setCheckedTokenIds([])}
-                    className="ml-2 cursor-pointer text-amber-300 underline"
+                    className="cursor-pointer text-amber-300 underline"
                   >
-                    limpar
+                    limpar seleção
                   </button>
                 )}
-              </span>
+              </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1">
                 <input
                   type="number"
                   min={1}
                   value={vitalAmount}
                   onChange={(e) => setVitalAmount(e.target.value)}
                   aria-label="Valor de dano, cura ou PV temporários"
-                  className="w-14 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-center font-mono text-xs font-bold text-slate-100"
+                  className="w-12 rounded border border-slate-700 bg-slate-950 px-1 py-0.5 text-center font-mono text-xs font-bold text-slate-100"
                 />
                 <button
                   type="button"
@@ -431,7 +508,7 @@ export function InitiativeTracker() {
                       parsedVitalAmount,
                     )
                   }
-                  className="inline-flex cursor-pointer items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 font-bold text-rose-200 hover:bg-rose-500/25"
+                  className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25"
                 >
                   <Flame className="h-3 w-3" />
                   Dano
@@ -445,7 +522,7 @@ export function InitiativeTracker() {
                       parsedVitalAmount,
                     )
                   }
-                  className="cursor-pointer rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-bold text-emerald-200 hover:bg-emerald-500/25"
+                  className="cursor-pointer rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25"
                 >
                   Curar
                 </button>
@@ -458,9 +535,9 @@ export function InitiativeTracker() {
                       parsedVitalAmount,
                     )
                   }
-                  className="cursor-pointer rounded border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 font-bold text-sky-200 hover:bg-sky-500/25"
+                  className="cursor-pointer rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[11px] font-bold text-sky-200 hover:bg-sky-500/25"
                 >
-                  PV Temp
+                  +Temp
                 </button>
 
                 {targetTokenIds.length === 1 && (
@@ -471,26 +548,27 @@ export function InitiativeTracker() {
                         prev === targetTokenIds[0] ? null : targetTokenIds[0]!,
                       )
                     }
-                    className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-300 hover:border-amber-400"
+                    title="Aplicar Condição"
+                    className="ml-auto inline-flex cursor-pointer items-center gap-0.5 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[11px] text-slate-300 hover:border-amber-400"
                   >
                     <ShieldAlert className="h-3 w-3 text-amber-400" />
-                    Condições
+                    Cond
                   </button>
                 )}
               </div>
             </div>
           )}
 
-          {/* Seletor de Condição 5.5e com duração em rodadas e resumo PT-BR */}
+          {/* Seletor de Condição 5.5e */}
           {condTargetTokenId && (
-            <div className="space-y-2 rounded-lg border border-amber-500/35 bg-slate-900/95 p-2.5 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="space-y-1.5 border-t border-amber-500/35 bg-slate-950 p-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <select
                   value={selectedCondition}
                   onChange={(e) =>
                     setSelectedCondition(e.target.value as ConditionKey)
                   }
-                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 font-semibold text-amber-200"
+                  className="flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-semibold text-amber-200"
                 >
                   {CONDITION_KEYS.map((key) => (
                     <option key={key} value={key}>
@@ -502,39 +580,39 @@ export function InitiativeTracker() {
                 <select
                   value={conditionRounds}
                   onChange={(e) => setConditionRounds(e.target.value)}
-                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-200"
+                  className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-[11px] text-slate-200"
                 >
-                  <option value="1">1 rodada</option>
-                  <option value="2">2 rodadas</option>
-                  <option value="3">3 rodadas</option>
-                  <option value="5">5 rodadas</option>
-                  <option value="10">10 rodadas (1 min)</option>
-                  <option value="indef">Indefinida</option>
+                  <option value="1">1r</option>
+                  <option value="2">2r</option>
+                  <option value="3">3r</option>
+                  <option value="5">5r</option>
+                  <option value="10">10r</option>
+                  <option value="indef">Indef.</option>
                 </select>
 
                 <button
                   type="button"
                   onClick={() => handleApplyCondition(condTargetTokenId)}
-                  className="cursor-pointer rounded bg-amber-500 px-2.5 py-1 font-bold text-slate-950 hover:bg-amber-400"
+                  className="cursor-pointer rounded bg-amber-500 px-2 py-1 font-bold text-slate-950 hover:bg-amber-400"
                 >
-                  Aplicar
+                  OK
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setCondTargetTokenId(null)}
-                  className="ml-auto cursor-pointer text-slate-400 hover:text-slate-200"
+                  className="cursor-pointer p-0.5 text-slate-400 hover:text-slate-200"
                 >
-                  Fechar
+                  ✕
                 </button>
               </div>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[10px] leading-snug text-slate-400">
                 {CONDITIONS_55E[selectedCondition].summaryPtBr}
               </p>
             </div>
           )}
         </div>
       )}
-    </section>
+    </aside>
   );
 }

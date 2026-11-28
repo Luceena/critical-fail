@@ -9,6 +9,7 @@ import type {
   MapPingEvent,
   RoomLogEntry,
   RoomParticipant,
+  RoomStateSnapshot,
   RuntimeMode,
   TacticalPointFeet,
   TacticalScene,
@@ -110,6 +111,18 @@ export type RoomWireEvent =
       type: "handout:share";
       senderId: string;
       handout: CampaignHandout | null;
+    }
+  // Handshake de sincronização para quem entra atrasado ou recarrega a página (F5)
+  | {
+      type: "room:request_sync";
+      senderId: string;
+      requesterId: string;
+    }
+  | {
+      type: "room:state_snapshot";
+      senderId: string;
+      targetRequesterId?: string;
+      snapshot: RoomStateSnapshot;
     };
 
 export interface RoomTransportHandlers {
@@ -135,6 +148,11 @@ export interface RoomTransportHandlers {
   onSceneDelete?: (sceneId: string) => void;
   onCombatUpdate?: (encounter: CombatEncounterState) => void;
   onHandoutShare?: (handout: CampaignHandout | null) => void;
+  onSyncRequested?: (requesterId: string) => void;
+  onStateSnapshot?: (
+    snapshot: RoomStateSnapshot,
+    targetRequesterId?: string,
+  ) => void;
   onConnectionStateChange: (
     state: "connecting" | "connected" | "disconnected",
   ) => void;
@@ -163,6 +181,11 @@ export interface RoomTransportConnection {
   broadcastSceneDelete: (sceneId: string) => void;
   broadcastCombatUpdate: (encounter: CombatEncounterState) => void;
   broadcastHandoutShare: (handout: CampaignHandout | null) => void;
+  requestRoomSync: () => void;
+  broadcastStateSnapshot: (
+    snapshot: RoomStateSnapshot,
+    targetRequesterId?: string,
+  ) => void;
   disconnect: () => void;
 }
 
@@ -225,6 +248,12 @@ function dispatchIncomingEvent(
       break;
     case "handout:share":
       handlers.onHandoutShare?.(event.handout);
+      break;
+    case "room:request_sync":
+      handlers.onSyncRequested?.(event.requesterId);
+      break;
+    case "room:state_snapshot":
+      handlers.onStateSnapshot?.(event.snapshot, event.targetRequesterId);
       break;
     default:
       break;
@@ -340,6 +369,25 @@ function buildSharedSenders(
     broadcastHandoutShare(handout: CampaignHandout | null) {
       rawSend({ type: "handout:share", senderId: getSenderId(), handout });
     },
+    requestRoomSync() {
+      const senderId = getSenderId();
+      rawSend({
+        type: "room:request_sync",
+        senderId,
+        requesterId: senderId,
+      });
+    },
+    broadcastStateSnapshot(
+      snapshot: RoomStateSnapshot,
+      targetRequesterId?: string,
+    ) {
+      rawSend({
+        type: "room:state_snapshot",
+        senderId: getSenderId(),
+        ...(targetRequesterId !== undefined ? { targetRequesterId } : {}),
+        snapshot,
+      });
+    },
   };
 }
 
@@ -382,6 +430,15 @@ function connectSupabaseTransport(
       if (status === "SUBSCRIBED") {
         handlers.onConnectionStateChange("connected");
         void channel.track(currentSelf);
+        void channel.send({
+          type: "broadcast",
+          event: "room_event",
+          payload: {
+            type: "room:request_sync",
+            senderId: currentSelf.memberId,
+            requesterId: currentSelf.memberId,
+          } satisfies RoomWireEvent,
+        });
       } else if (status === "CLOSED" || status === "CHANNEL_ERROR") {
         handlers.onConnectionStateChange("disconnected");
       }
@@ -550,6 +607,11 @@ function connectLocalDemoTransport(
     type: "presence:hello",
     senderId: currentSelf.memberId,
     participant: currentSelf,
+  });
+  post({
+    type: "room:request_sync",
+    senderId: currentSelf.memberId,
+    requesterId: currentSelf.memberId,
   });
 
   const heartbeatTimer = setInterval(() => {

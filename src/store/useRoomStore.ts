@@ -16,7 +16,13 @@ import {
   saveTabParticipant,
   type RoomTransportConnection,
 } from "@/lib/realtime";
-import { getRuntimeMode } from "@/lib/supabase";
+import {
+  getRuntimeMode,
+  hydrateCampaignFromSupabase,
+  insertRollLogToSupabase,
+  updateRollLogInSupabase,
+  upsertCampaignToSupabase,
+} from "@/lib/supabase";
 import type {
   CampaignCharacter,
   CampaignHandout,
@@ -29,6 +35,7 @@ import type {
   RollVisibility,
   RoomLogEntry,
   RoomParticipant,
+  RoomStateSnapshot,
   RuntimeMode,
   TacticalPointFeet,
   TacticalScene,
@@ -50,6 +57,11 @@ export interface SendRollOptions {
 export interface RoomCharacterSyncHooks {
   onRemoteCharacterUpsert: (character: CampaignCharacter) => void;
   onRemoteCharacterDelete: (characterId: string) => void;
+  getCharactersSnapshot?: () => CampaignCharacter[];
+  onApplyCharactersSnapshot?: (
+    campaignId: string,
+    characters: CampaignCharacter[],
+  ) => void;
 }
 
 export interface RoomSceneSyncHooks {
@@ -67,11 +79,29 @@ export interface RoomSceneSyncHooks {
   onRemoteSceneUpdate: (scene: TacticalScene) => void;
   onRemoteSceneActivate: (sceneId: string) => void;
   onRemoteSceneDelete: (sceneId: string) => void;
+  getScenesSnapshot?: () => {
+    scenes: TacticalScene[];
+    activeSceneId: string | null;
+  };
+  onApplyScenesSnapshot?: (
+    campaignId: string,
+    scenes: TacticalScene[],
+    activeSceneId: string | null,
+  ) => void;
 }
 
 export interface RoomCombatSyncHooks {
   onRemoteCombatUpdate: (encounter: CombatEncounterState) => void;
   onRemoteHandoutShare: (handout: CampaignHandout | null) => void;
+  getCombatSnapshot?: () => {
+    encounter: CombatEncounterState;
+    activeSharedHandout: CampaignHandout | null;
+  };
+  onApplyCombatSnapshot?: (
+    campaignId: string,
+    encounter: CombatEncounterState,
+    activeSharedHandout?: CampaignHandout | null,
+  ) => void;
 }
 
 let activeTransport: RoomTransportConnection | null = null;
@@ -204,6 +234,60 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       runtimeMode,
     });
 
+    const applySnapshotToStores = (snapshot: RoomStateSnapshot) => {
+      if (snapshot.campaign.id !== campaignId) {
+        return;
+      }
+      saveCampaignSummary(snapshot.campaign);
+      set((state) => {
+        // Mescla logs locais e remotos preservando ordem cronológica sem duplicatas
+        const byId = new Map<string, RoomLogEntry>();
+        for (const item of state.logs) {
+          byId.set(item.id, item);
+        }
+        for (const item of snapshot.logs) {
+          byId.set(item.id, item);
+        }
+        const mergedLogs = Array.from(byId.values()).sort((a, b) =>
+          a.createdAt.localeCompare(b.createdAt),
+        );
+        saveCampaignLogs(campaignId, mergedLogs);
+        return {
+          campaign: snapshot.campaign,
+          logs: mergedLogs,
+        };
+      });
+
+      if (snapshot.characters.length > 0) {
+        characterSyncHooks?.onApplyCharactersSnapshot?.(
+          campaignId,
+          snapshot.characters,
+        );
+      }
+      if (snapshot.scenes.length > 0) {
+        sceneSyncHooks?.onApplyScenesSnapshot?.(
+          campaignId,
+          snapshot.scenes,
+          snapshot.activeSceneId,
+        );
+      }
+      combatSyncHooks?.onApplyCombatSnapshot?.(
+        campaignId,
+        snapshot.encounter,
+        snapshot.activeSharedHandout,
+      );
+    };
+
+    let disposed = false;
+
+    if (runtimeMode === "supabase") {
+      void hydrateCampaignFromSupabase(campaignId).then((remoteSnapshot) => {
+        if (!disposed && remoteSnapshot) {
+          applySnapshotToStores(remoteSnapshot);
+        }
+      });
+    }
+
     const transport = connectRoomTransport(campaignId, self, {
       onParticipantsChange: (participants) => {
         set({ participants });
@@ -261,6 +345,68 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       onHandoutShare: (handout) => {
         combatSyncHooks?.onRemoteHandoutShare(handout);
       },
+      onSyncRequested: (requesterId) => {
+        const state = get();
+        if (!state.campaign || !state.self || requesterId === state.self.memberId) {
+          return;
+        }
+        // Prioriza o Mestre para responder ao handshake; se não houver Mestre online, o 1º par responde
+        const otherPeers = state.participants.filter(
+          (p) => p.memberId !== requesterId,
+        );
+        const gmOnline = otherPeers.find((p) => p.role === "gm");
+        const shouldRespond = gmOnline
+          ? gmOnline.memberId === state.self.memberId
+          : (otherPeers[0]?.memberId ?? state.self.memberId) ===
+            state.self.memberId;
+
+        if (!shouldRespond) {
+          return;
+        }
+
+        const chars = characterSyncHooks?.getCharactersSnapshot?.() ?? [];
+        const sceneSnap = sceneSyncHooks?.getScenesSnapshot?.() ?? {
+          scenes: [],
+          activeSceneId: null,
+        };
+        const combatSnap = combatSyncHooks?.getCombatSnapshot?.() ?? {
+          encounter: {
+            active: false,
+            sceneId: null,
+            round: 1,
+            activeTurnIndex: 0,
+            combatants: [],
+          },
+          activeSharedHandout: null,
+        };
+
+        transport.broadcastStateSnapshot(
+          {
+            campaign: {
+              ...state.campaign,
+              activeSceneId: sceneSnap.activeSceneId,
+            },
+            characters: chars,
+            scenes: sceneSnap.scenes,
+            activeSceneId: sceneSnap.activeSceneId,
+            encounter: combatSnap.encounter,
+            logs: state.logs,
+            activeSharedHandout: combatSnap.activeSharedHandout,
+          },
+          requesterId,
+        );
+      },
+      onStateSnapshot: (snapshot, targetRequesterId) => {
+        const currentSelfId = get().self?.memberId;
+        if (
+          targetRequesterId &&
+          currentSelfId &&
+          targetRequesterId !== currentSelfId
+        ) {
+          return;
+        }
+        applySnapshotToStores(snapshot);
+      },
       onConnectionStateChange: (connectionState) => {
         set({ connectionState });
       },
@@ -269,6 +415,7 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     activeTransport = transport;
 
     return () => {
+      disposed = true;
       if (activeTransport === transport) {
         transport.disconnect();
         activeTransport = null;
@@ -356,6 +503,8 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     const nextLogs = [...logs, entry];
     saveCampaignLogs(campaign.id, nextLogs);
     set({ logs: nextLogs });
+    void upsertCampaignToSupabase(campaign);
+    void insertRollLogToSupabase(entry);
     activeTransport?.broadcastLogAppend(entry);
   },
 
@@ -406,6 +555,7 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     const nextLogs = [...logs, entry];
     saveCampaignLogs(campaign.id, nextLogs);
     set({ logs: nextLogs });
+    void insertRollLogToSupabase(entry);
     activeTransport?.broadcastLogAppend(entry);
     return entry;
   },
@@ -482,6 +632,7 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     );
     saveCampaignLogs(campaign.id, nextLogs);
     set({ logs: nextLogs });
+    void updateRollLogInSupabase(updatedEntry);
     activeTransport?.broadcastLogUpdate(updatedEntry);
   },
 }));

@@ -20,3 +20,8 @@ export {
   type SceneStoreState,
   type TemplateDraftConfig,
 } from "./useSceneStore";
+
+export {
+  useCombatStore,
+  type CombatStoreState,
+} from "./useCombatStore";

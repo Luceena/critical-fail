@@ -129,6 +129,29 @@ export {
 
 export { createDemoCampaignScenes } from "./demoScenes";
 
+export {
+  CONDITIONS_55E,
+  CONDITION_KEYS,
+  advanceCombatTurn,
+  conditionBreaksConcentration,
+  getInitiativeModifiersFromConditions,
+  projectEncounterForViewer,
+  rewindCombatTurn,
+  sortCombatantsByInitiative,
+  tickConditionsAtTurnStart,
+  type ConditionMetadata,
+  type ProjectedEncounterView,
+  type TurnStepOutcome,
+} from "./combat";
+
+export {
+  BestiaryImportError,
+  SRD_BESTIARY_PRESETS,
+  parseBestiaryFromJson,
+  serializeBestiaryToJson,
+} from "./bestiary55e";
+
+
 
 
 

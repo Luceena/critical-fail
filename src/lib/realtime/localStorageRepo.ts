@@ -1,10 +1,14 @@
+import { SRD_BESTIARY_PRESETS } from "@/engine/bestiary55e";
 import { createDemoCampaignScenes } from "@/engine/demoScenes";
 import { createDemoCampaignCharacters } from "@/engine/presets55e";
 import type {
   CampaignCharacter,
+  CampaignHandout,
   CampaignSummary,
+  CombatEncounterState,
   DistanceUnit,
   MemberRole,
+  MonsterStatBlock,
   RoomLogEntry,
   RoomParticipant,
   TacticalScene,
@@ -26,6 +30,10 @@ const LOGS_PREFIX = "tabletop-vtt:logs:";
 const CHARACTERS_PREFIX = "tabletop-vtt:characters:";
 const SCENES_PREFIX = "tabletop-vtt:scenes:";
 const ACTIVE_SCENE_PREFIX = "tabletop-vtt:active-scene:";
+const ENCOUNTER_PREFIX = "tabletop-vtt:encounter:";
+const BESTIARY_PREFIX = "tabletop-vtt:bestiary:";
+const GM_NOTES_PREFIX = "tabletop-vtt:gm-notes:";
+const HANDOUTS_PREFIX = "tabletop-vtt:handouts:";
 const PRESENCE_SNAPSHOT_PREFIX = "tabletop-vtt:presence:";
 const TAB_PARTICIPANT_PREFIX = "tabletop-vtt:tab-member:";
 const TAB_ACTIVE_CHARACTER_PREFIX = "tabletop-vtt:tab-active-char:";
@@ -438,9 +446,147 @@ export function saveCampaignActiveSceneId(
   window.localStorage.setItem(`${ACTIVE_SCENE_PREFIX}${campaignId}`, sceneId);
 }
 
+export function loadCampaignEncounter(
+  campaignId: string,
+): CombatEncounterState {
+  const empty: CombatEncounterState = {
+    active: false,
+    sceneId: null,
+    round: 1,
+    activeTurnIndex: 0,
+    combatants: [],
+  };
+  if (!isBrowser()) {
+    return empty;
+  }
+  try {
+    const raw = window.localStorage.getItem(`${ENCOUNTER_PREFIX}${campaignId}`);
+    if (!raw) {
+      return empty;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === "object" && parsed !== null) {
+      return parsed as CombatEncounterState;
+    }
+    return empty;
+  } catch {
+    return empty;
+  }
+}
+
+export function saveCampaignEncounter(
+  campaignId: string,
+  encounter: CombatEncounterState,
+): void {
+  if (!isBrowser()) {
+    return;
+  }
+  window.localStorage.setItem(
+    `${ENCOUNTER_PREFIX}${campaignId}`,
+    JSON.stringify(encounter),
+  );
+}
+
+export function loadCampaignBestiary(campaignId: string): MonsterStatBlock[] {
+  if (!isBrowser()) {
+    return [...SRD_BESTIARY_PRESETS];
+  }
+  const key = `${BESTIARY_PREFIX}${campaignId}`;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) {
+      const seeded = [...SRD_BESTIARY_PRESETS];
+      window.localStorage.setItem(key, JSON.stringify(seeded));
+      return seeded;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0
+      ? (parsed as MonsterStatBlock[])
+      : [...SRD_BESTIARY_PRESETS];
+  } catch {
+    return [...SRD_BESTIARY_PRESETS];
+  }
+}
+
+export function saveCampaignBestiary(
+  campaignId: string,
+  monsters: readonly MonsterStatBlock[],
+): void {
+  if (!isBrowser()) {
+    return;
+  }
+  window.localStorage.setItem(
+    `${BESTIARY_PREFIX}${campaignId}`,
+    JSON.stringify(monsters),
+  );
+}
+
+export function loadCampaignGmNotes(campaignId: string): string {
+  if (!isBrowser()) {
+    return "";
+  }
+  const existing = window.localStorage.getItem(
+    `${GM_NOTES_PREFIX}${campaignId}`,
+  );
+  if (existing !== null) {
+    return existing;
+  }
+  return "• Segredo da Cripta: O Guardião de Ossos desperta se qualquer criatura cruzar os pilares orientais sem portar o símbolo solar.\n• Tesouro oculto no altar (Investigação CD 15): Pergaminho de Revivificar e 120 PO.";
+}
+
+export function saveCampaignGmNotes(campaignId: string, notes: string): void {
+  if (!isBrowser()) {
+    return;
+  }
+  window.localStorage.setItem(`${GM_NOTES_PREFIX}${campaignId}`, notes);
+}
+
+export function loadCampaignHandouts(campaignId: string): CampaignHandout[] {
+  if (!isBrowser()) {
+    return [];
+  }
+  try {
+    const raw = window.localStorage.getItem(`${HANDOUTS_PREFIX}${campaignId}`);
+    if (!raw) {
+      const demoHandout: CampaignHandout = {
+        id: "demo-handout-decree",
+        title: "Inscrição no Altar do Rei Cinzento",
+        content:
+          "\"Aquele que erguer a chama consagrada diante do trono partido herdará a guarda da fortaleza ancestral — mas quem profanar o selo com aço nu despertará a Vigília Eterna.\"",
+        imageUrl: null,
+        sharedAt: "2026-11-27T12:00:00.000Z",
+        sharedBy: "Mestre",
+      };
+      window.localStorage.setItem(
+        `${HANDOUTS_PREFIX}${campaignId}`,
+        JSON.stringify([demoHandout]),
+      );
+      return [demoHandout];
+    }
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CampaignHandout[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCampaignHandouts(
+  campaignId: string,
+  handouts: readonly CampaignHandout[],
+): void {
+  if (!isBrowser()) {
+    return;
+  }
+  window.localStorage.setItem(
+    `${HANDOUTS_PREFIX}${campaignId}`,
+    JSON.stringify(handouts),
+  );
+}
+
 export const STORAGE_EVENTS = {
   logsPrefix: LOGS_PREFIX,
   charactersPrefix: CHARACTERS_PREFIX,
   scenesPrefix: SCENES_PREFIX,
   activeScenePrefix: ACTIVE_SCENE_PREFIX,
+  encounterPrefix: ENCOUNTER_PREFIX,
 } as const;

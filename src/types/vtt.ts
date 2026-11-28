@@ -124,6 +124,37 @@ export type WeaponMastery =
   | "Vex";
 
 /**
+ * Condições oficiais do D&D 5.5e (2024) + estados táticos de Weapon Mastery.
+ */
+export type ConditionKey =
+  | "Blinded"
+  | "Charmed"
+  | "Deafened"
+  | "Frightened"
+  | "Grappled"
+  | "Incapacitated"
+  | "Invisible"
+  | "Paralyzed"
+  | "Petrified"
+  | "Poisoned"
+  | "Prone"
+  | "Restrained"
+  | "Stunned"
+  | "Unconscious"
+  | "Vexed"
+  | "Sapped"
+  | "Slowed";
+
+/**
+ * Condição ativa aplicada a um combatente ou token, com duração opcional em rodadas.
+ */
+export interface ActiveCondition {
+  key: ConditionKey;
+  /** `null` = indefinida; inteiro >= 1 = expira após N inícios de turno da criatura. */
+  remainingRounds: number | null;
+}
+
+/**
  * Coordenada tática na grade 2D (em pés canônicos a partir da origem do mapa).
  */
 export interface TacticalPointFeet {

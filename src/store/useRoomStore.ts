@@ -19,7 +19,9 @@ import {
 import { getRuntimeMode } from "@/lib/supabase";
 import type {
   CampaignCharacter,
+  CampaignHandout,
   CampaignSummary,
+  CombatEncounterState,
   EphemeralRulerState,
   MapPingEvent,
   MemberRole,
@@ -67,9 +69,15 @@ export interface RoomSceneSyncHooks {
   onRemoteSceneDelete: (sceneId: string) => void;
 }
 
+export interface RoomCombatSyncHooks {
+  onRemoteCombatUpdate: (encounter: CombatEncounterState) => void;
+  onRemoteHandoutShare: (handout: CampaignHandout | null) => void;
+}
+
 let activeTransport: RoomTransportConnection | null = null;
 let characterSyncHooks: RoomCharacterSyncHooks | null = null;
 let sceneSyncHooks: RoomSceneSyncHooks | null = null;
+let combatSyncHooks: RoomCombatSyncHooks | null = null;
 
 export function registerRoomCharacterSyncHooks(
   hooks: RoomCharacterSyncHooks,
@@ -79,6 +87,10 @@ export function registerRoomCharacterSyncHooks(
 
 export function registerRoomSceneSyncHooks(hooks: RoomSceneSyncHooks): void {
   sceneSyncHooks = hooks;
+}
+
+export function registerRoomCombatSyncHooks(hooks: RoomCombatSyncHooks): void {
+  combatSyncHooks = hooks;
 }
 
 export function broadcastCharacterUpsertToRoom(
@@ -123,6 +135,18 @@ export function broadcastSceneActivateToRoom(sceneId: string): void {
 
 export function broadcastSceneDeleteToRoom(sceneId: string): void {
   activeTransport?.broadcastSceneDelete(sceneId);
+}
+
+export function broadcastCombatUpdateToRoom(
+  encounter: CombatEncounterState,
+): void {
+  activeTransport?.broadcastCombatUpdate(encounter);
+}
+
+export function broadcastHandoutShareToRoom(
+  handout: CampaignHandout | null,
+): void {
+  activeTransport?.broadcastHandoutShare(handout);
 }
 
 export interface RoomState {
@@ -230,6 +254,12 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       },
       onSceneDelete: (sceneId) => {
         sceneSyncHooks?.onRemoteSceneDelete(sceneId);
+      },
+      onCombatUpdate: (encounter) => {
+        combatSyncHooks?.onRemoteCombatUpdate(encounter);
+      },
+      onHandoutShare: (handout) => {
+        combatSyncHooks?.onRemoteHandoutShare(handout);
       },
       onConnectionStateChange: (connectionState) => {
         set({ connectionState });

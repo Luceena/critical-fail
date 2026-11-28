@@ -14,6 +14,7 @@ import {
   Text,
 } from "react-konva";
 import {
+  CONDITIONS_55E,
   FEET_PER_SQUARE,
   canvasPxToFeet,
   computeAreaGeometryFeet,
@@ -22,6 +23,7 @@ import {
   formatDistance,
   getTokenCenterFeet,
   measureTacticalDistanceFeet,
+  projectEncounterForViewer,
   snapFeetToGrid,
   type CanvasPointPx,
   type GridCalibration,
@@ -29,6 +31,7 @@ import {
 import { resolveMediaAssetUrl } from "@/lib/media";
 import {
   useCharacterStore,
+  useCombatStore,
   usePreferencesStore,
   useRoomStore,
   useSceneStore,
@@ -180,6 +183,7 @@ export default function TacticalMapStageInner({
 
   const characters = useCharacterStore((state) => state.characters);
   const openSheet = useCharacterStore((state) => state.openSheet);
+  const encounter = useCombatStore((state) => state.encounter);
 
   const scenes = useSceneStore((state) => state.scenes);
   const activeSceneId = useSceneStore((state) => state.activeSceneId);
@@ -663,6 +667,16 @@ export default function TacticalMapStageInner({
   }
   const gridLines = { vLines, hLines };
 
+  const hiddenTokenIds = new Set(
+    tokensList.filter((t) => Boolean(t.hiddenFromPlayers)).map((t) => t.id),
+  );
+  const projectedEncounter = projectEncounterForViewer(
+    encounter,
+    viewerRole,
+    hiddenTokenIds,
+  );
+  const activeTurnTokenId = projectedEncounter.activeTokenId;
+
   // Helper para renderizar um template de área D&D 5.5e
   const renderAreaTemplate = (tpl: PlacedAreaTemplate, isPreview = false) => {
     const attachedTok = tpl.attachedTokenId
@@ -1052,6 +1066,8 @@ export default function TacticalMapStageInner({
             );
             const radiusPx = Math.max(12, sizePx / 2 - 3);
             const isSelected = selectedTokenId === tok.id;
+            const isActiveTurn = activeTurnTokenId === tok.id;
+            const activeConditions = tok.conditions ?? [];
             const canDrag =
               activeTool === "select" &&
               !spacePressed &&
@@ -1133,6 +1149,38 @@ export default function TacticalMapStageInner({
                   commitTokenMove(tok.id, rawFeet, Boolean(ev.evt.altKey));
                 }}
               >
+                {/* Destaque dourado de Turno Ativo no encontro */}
+                {isActiveTurn && (
+                  <Group listening={false}>
+                    <Circle
+                      x={sizePx / 2}
+                      y={sizePx / 2}
+                      radius={radiusPx + 8}
+                      fill="rgba(251, 191, 36, 0.16)"
+                      stroke="#fbbf24"
+                      strokeWidth={2.5}
+                    />
+                    <Rect
+                      x={sizePx / 2 - 22}
+                      y={-22}
+                      width={44}
+                      height={12}
+                      cornerRadius={3}
+                      fill="#fbbf24"
+                    />
+                    <Text
+                      x={sizePx / 2 - 22}
+                      y={-20.5}
+                      width={44}
+                      align="center"
+                      text="TURNO"
+                      fontSize={8}
+                      fontStyle="bold"
+                      fill="#090d16"
+                    />
+                  </Group>
+                )}
+
                 {/* Anel de seleção */}
                 {isSelected && (
                   <Circle
@@ -1259,6 +1307,35 @@ export default function TacticalMapStageInner({
                     listening={false}
                   />
                 )}
+
+                {/* Badges compactos de Condições D&D 5.5e */}
+                {activeConditions.slice(0, 3).map((cond, cIdx) => {
+                  const meta = CONDITIONS_55E[cond.key];
+                  return (
+                    <Group
+                      key={cond.key}
+                      x={2 + cIdx * 20}
+                      y={sizePx - 12}
+                      listening={false}
+                    >
+                      <Rect
+                        width={18}
+                        height={11}
+                        cornerRadius={3}
+                        fill={meta.color}
+                      />
+                      <Text
+                        y={1.5}
+                        width={18}
+                        align="center"
+                        text={meta.shortBadge}
+                        fontSize={7.5}
+                        fontStyle="bold"
+                        fill="#090d16"
+                      />
+                    </Group>
+                  );
+                })}
 
                 {/* Placa de Nome */}
                 <Text

@@ -10,18 +10,25 @@ import {
   Crown,
   Database,
   Shield,
+  ShieldAlert,
   Swords,
   Users,
   WifiOff,
 } from "lucide-react";
 import { ChatRollerPanel } from "@/components/chat";
-import { PlayerActionBar } from "@/components/combat";
+import {
+  GmScreenDrawer,
+  HandoutModal,
+  InitiativeTracker,
+  PlayerActionBar,
+} from "@/components/combat";
 import { CharacterSheetDrawer } from "@/components/sheet";
 import { TacticalMapStage } from "@/components/vtt/TacticalMapStage";
 import { UnitToggle } from "@/components/vtt/UnitToggle";
 import { cn } from "@/lib/utils";
 import {
   useCharacterStore,
+  useCombatStore,
   usePreferencesStore,
   useRoomStore,
   useSceneStore,
@@ -42,6 +49,10 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
   );
   const openSheet = useCharacterStore((state) => state.openSheet);
   const initCampaignScenes = useSceneStore((state) => state.initCampaignScenes);
+  const initCampaignCombat = useCombatStore(
+    (state) => state.initCampaignCombat,
+  );
+  const openGmScreen = useCombatStore((state) => state.openGmScreen);
 
   const [copiedCode, setCopiedCode] = useState(false);
   const [editingName, setEditingName] = useState(false);
@@ -51,9 +62,16 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
     void usePreferencesStore.persist.rehydrate();
     initCampaignCharacters(campaignId);
     initCampaignScenes(campaignId);
+    initCampaignCombat(campaignId);
     const cleanup = joinRoom(campaignId);
     return cleanup;
-  }, [campaignId, initCampaignCharacters, initCampaignScenes, joinRoom]);
+  }, [
+    campaignId,
+    initCampaignCharacters,
+    initCampaignCombat,
+    initCampaignScenes,
+    joinRoom,
+  ]);
 
   const handleCopyInvite = async () => {
     const codeToCopy = campaign?.inviteCode ?? campaignId;
@@ -71,8 +89,8 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
       {/* Barra Superior da Sala */}
       <header className="z-20 shrink-0 border-b border-slate-800/90 bg-[#070a12]/95 px-3 py-2.5 backdrop-blur-md sm:px-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Esquerda: Voltar + Nome da Campanha + Convite */}
-          <div className="flex flex-wrap items-center gap-2.5">
+          {/* Esquerda: Voltar + Nome da Campanha + Convite + Fichas + Escudo do Mestre */}
+          <div className="flex flex-wrap items-center gap-2">
             <Link
               href="/"
               className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-700 hover:text-slate-100"
@@ -117,6 +135,17 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
               Fichas (5.5e)
             </button>
 
+            {self?.role === "gm" && (
+              <button
+                type="button"
+                onClick={openGmScreen}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-purple-500/40 bg-purple-500/15 px-2.5 py-1 text-xs font-semibold text-purple-200 transition-colors hover:bg-purple-500/25"
+              >
+                <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                Escudo do Mestre
+              </button>
+            )}
+
             {runtimeMode === "supabase" ? (
               <span className="hidden items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] text-emerald-300 xl:inline-flex">
                 <Database className="h-3 w-3" aria-hidden="true" />
@@ -132,7 +161,6 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
 
           {/* Centro/Direita: Presença Online + Perfil por Aba + Escala */}
           <div className="flex flex-wrap items-center gap-2.5">
-            {/* Avatares / Badges de Presença Online */}
             <div
               aria-label="Participantes online na sala"
               className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1"
@@ -175,7 +203,6 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
               })}
             </div>
 
-            {/* Edição rápida de apelido desta aba */}
             {self &&
               (editingName ? (
                 <form
@@ -215,7 +242,6 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
                 </button>
               ))}
 
-            {/* Seletor Rápido de Visão / Papel por Aba (Mestre <-> Jogador) */}
             {self && (
               <div
                 role="group"
@@ -258,9 +284,12 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
         </div>
       </header>
 
-      {/* Corpo Principal da Sala: Palco Tático Konva + Coluna Direita de Chat */}
-      <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 lg:flex-row">
-        <main className="flex min-h-[540px] min-w-0 flex-1 flex-col gap-2.5">
+      {/* Corpo Principal da Sala: Iniciativa + Palco Tático Konva + Action Bar + Chat */}
+      <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-3 lg:flex-row">
+        <main className="flex min-h-[560px] min-w-0 flex-1 flex-col gap-2">
+          {/* Rastreador de Iniciativa & Automação de Dano/Condições */}
+          <InitiativeTracker />
+
           {/* Palco Tático 2D Completo (5 Camadas Konva Client-Only) */}
           <TacticalMapStage />
 
@@ -274,8 +303,10 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
         </div>
       </div>
 
-      {/* Gaveta Deslizante da Ficha D&D 5.5e (sem desmontar tabuleiro ou chat) */}
+      {/* Drawers e Modais Sincronizados */}
       <CharacterSheetDrawer />
+      <GmScreenDrawer />
+      <HandoutModal />
     </div>
   );
 }

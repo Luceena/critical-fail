@@ -2,7 +2,9 @@ import type { RollResult } from "@/engine/dice";
 import type { AreaShapeKind } from "@/engine/grid";
 import type {
   AbilityKey,
+  ActiveCondition,
   CharacterClassKey,
+  ConditionKey,
   D20TestKind,
   DistanceUnit,
   ExhaustionLevel,
@@ -199,6 +201,7 @@ export interface SceneToken extends TokenSummary {
   avatarUrl?: string | null;
   hiddenFromPlayers?: boolean;
   isConcentrating?: boolean;
+  conditions?: ActiveCondition[];
   ownerMemberId?: string | null;
 }
 
@@ -266,6 +269,66 @@ export interface MapPingEvent {
   pointFeet: TacticalPointFeet;
   createdAt: number;
 }
+
+// ============================================================================
+// Combate em Tempo Real, Bestiário SRD 5.2 e Handouts (Fase 5)
+// ============================================================================
+
+export interface CombatantEntry {
+  id: string;
+  tokenId: string | null;
+  characterId: string | null;
+  name: string;
+  disposition: TokenDisposition;
+  initiativeTotal: number;
+  dexModifier: number;
+  tieBreakerOrder: number;
+  conditions: ActiveCondition[];
+  hiddenFromPlayers?: boolean;
+}
+
+export interface CombatEncounterState {
+  active: boolean;
+  sceneId: string | null;
+  round: number;
+  activeTurnIndex: number;
+  combatants: CombatantEntry[];
+}
+
+export interface MonsterAttackAction {
+  id: string;
+  name: string;
+  attackBonus: number;
+  reachOrRangeFeet: number;
+  damageFormula: string;
+  summaryPtBr?: string;
+}
+
+export interface MonsterStatBlock {
+  id: string;
+  name: string;
+  sizeFeet: 5 | 10 | 15 | 20;
+  creatureTypePtBr: string;
+  challengeRating: string;
+  armorClass: number;
+  hpMax: number;
+  speedFeet: number;
+  abilityScores: Record<AbilityKey, number>;
+  color: string;
+  attacks: MonsterAttackAction[];
+  traitsPtBr: string[];
+}
+
+export interface CampaignHandout {
+  id: string;
+  title: string;
+  content: string;
+  imageUrl: string | null;
+  sharedAt: string;
+  sharedBy: string;
+}
+
+export type { ConditionKey };
 
 /**
  * Payload JSONB tipado de cada item em `roll_logs` e no feed em tempo real da sala.

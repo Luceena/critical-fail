@@ -2,7 +2,9 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import { getRuntimeMode, getSupabaseBrowserClient } from "@/lib/supabase";
 import type {
   CampaignCharacter,
+  CampaignHandout,
   CampaignSummary,
+  CombatEncounterState,
   EphemeralRulerState,
   MapPingEvent,
   RoomLogEntry,
@@ -14,6 +16,7 @@ import type {
 import {
   STORAGE_EVENTS,
   loadCampaignCharacters,
+  loadCampaignEncounter,
   loadCampaignLogs,
   loadCampaignScenes,
   readPresenceSnapshot,
@@ -96,7 +99,18 @@ export type RoomWireEvent =
   // Eventos definitivos de cena (commit)
   | { type: "scene:update"; senderId: string; scene: TacticalScene }
   | { type: "scene:activate"; senderId: string; sceneId: string }
-  | { type: "scene:delete"; senderId: string; sceneId: string };
+  | { type: "scene:delete"; senderId: string; sceneId: string }
+  // Eventos de Combate / Iniciativa e Handouts (Fase 5)
+  | {
+      type: "combat:update";
+      senderId: string;
+      encounter: CombatEncounterState;
+    }
+  | {
+      type: "handout:share";
+      senderId: string;
+      handout: CampaignHandout | null;
+    };
 
 export interface RoomTransportHandlers {
   onParticipantsChange: (participants: RoomParticipant[]) => void;
@@ -119,6 +133,8 @@ export interface RoomTransportHandlers {
   onSceneUpdate?: (scene: TacticalScene) => void;
   onSceneActivate?: (sceneId: string) => void;
   onSceneDelete?: (sceneId: string) => void;
+  onCombatUpdate?: (encounter: CombatEncounterState) => void;
+  onHandoutShare?: (handout: CampaignHandout | null) => void;
   onConnectionStateChange: (
     state: "connecting" | "connected" | "disconnected",
   ) => void;
@@ -145,6 +161,8 @@ export interface RoomTransportConnection {
   broadcastSceneUpdate: (scene: TacticalScene) => void;
   broadcastSceneActivate: (sceneId: string) => void;
   broadcastSceneDelete: (sceneId: string) => void;
+  broadcastCombatUpdate: (encounter: CombatEncounterState) => void;
+  broadcastHandoutShare: (handout: CampaignHandout | null) => void;
   disconnect: () => void;
 }
 
@@ -201,6 +219,12 @@ function dispatchIncomingEvent(
       break;
     case "scene:delete":
       handlers.onSceneDelete?.(event.sceneId);
+      break;
+    case "combat:update":
+      handlers.onCombatUpdate?.(event.encounter);
+      break;
+    case "handout:share":
+      handlers.onHandoutShare?.(event.handout);
       break;
     default:
       break;
@@ -309,6 +333,12 @@ function buildSharedSenders(
     },
     broadcastSceneDelete(sceneId: string) {
       rawSend({ type: "scene:delete", senderId: getSenderId(), sceneId });
+    },
+    broadcastCombatUpdate(encounter: CombatEncounterState) {
+      rawSend({ type: "combat:update", senderId: getSenderId(), encounter });
+    },
+    broadcastHandoutShare(handout: CampaignHandout | null) {
+      rawSend({ type: "handout:share", senderId: getSenderId(), handout });
     },
   };
 }
@@ -493,6 +523,8 @@ function connectLocalDemoTransport(
       event.newValue
     ) {
       handlers.onSceneActivate?.(event.newValue);
+    } else if (event.key === `${STORAGE_EVENTS.encounterPrefix}${campaignId}`) {
+      handlers.onCombatUpdate?.(loadCampaignEncounter(campaignId));
     }
   };
 

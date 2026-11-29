@@ -130,6 +130,8 @@ const ERROR_MESSAGES_PT_BR: Readonly<Record<string, string>> = {
   invalid_campaign_name: "Nome de campanha inválido (1 a 80 caracteres).",
   token_not_found: "Token não encontrado (pode ter sido ocultado pelo Mestre).",
   token_exists: "Este personagem já tem um token na cena.",
+  invalid_member: "Esse membro não faz parte desta mesa.",
+  character_not_found: "Ficha não encontrada.",
   encounter_inactive: "Não há encontro ativo.",
 };
 
@@ -687,6 +689,21 @@ export async function updateCharacterInSupabase(
   } catch {
     // Fallback silencioso
   }
+}
+
+/**
+ * Mestre entrega/retoma uma ficha (`memberId` null = sem dono). O servidor
+ * também atualiza o `ownerMemberId` dos tokens da ficha em todas as cenas.
+ */
+export async function setCharacterOwnerRemote(
+  characterId: string,
+  memberId: string | null,
+): Promise<RemoteResult<CampaignCharacter>> {
+  const result = await callRpc<CharacterDbRow>("set_character_owner", {
+    p_character_id: characterId,
+    p_member_id: memberId,
+  });
+  return result.ok ? { ok: true, data: mapCharacterRow(result.data) } : result;
 }
 
 export async function deleteCharacterFromSupabase(

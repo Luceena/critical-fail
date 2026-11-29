@@ -33,3 +33,8 @@ export {
   guardAction,
   isAllowed,
 } from "./roleGuard";
+
+export {
+  useVisibleCharacters,
+  type VisibleCharacters,
+} from "./useVisibleCharacters";

@@ -410,6 +410,7 @@ describe("sem sessão (anon)", () => {
       { p_log_id: "x", p_group_index: 0, p_die_index: 0 },
     ],
     ["finalize_dice_group", { p_group: {} }],
+    ["set_character_owner", { p_character_id: "x", p_member_id: null }],
     ["finalize_roll_result", { p_result: {} }],
     ["my_member_id", { p_campaign_id: "x" }],
     ["is_campaign_gm", { p_campaign_id: "x" }],
@@ -461,6 +462,10 @@ describe("funções internas não são expostas nem a usuários autenticados", (
     ],
     ["assert_member_fields", { p_display_name: "x", p_color: "#ffffff" }],
     ["roll_server_die", { p_sides: 20 }],
+    [
+      "retag_character_tokens",
+      { p_tokens: [], p_character_id: "x", p_member_id: null },
+    ],
   ] as Array<[string, Record<string, unknown>]>)("%s", async (fn, args) => {
     const err = expectError(await player.rpc(fn, args));
     expect(err.code).toBe("42501");

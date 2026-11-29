@@ -5,6 +5,7 @@ import {
   canPerform,
   checkPermission,
   collectOwnedCharacterIds,
+  filterCharactersForViewer,
   type PermissionAction,
   type PermissionContext,
 } from "./permissions";
@@ -38,6 +39,7 @@ const GM_ONLY_ACTIONS: PermissionAction[] = [
   { kind: "manage_encounter" },
   { kind: "edit_gm_private" },
   { kind: "change_member_role" },
+  { kind: "assign_character_owner" },
   { kind: "remove_token", token: ownToken },
   { kind: "edit_token_conditions", token: ownToken },
 ];
@@ -210,5 +212,51 @@ describe("collectOwnedCharacterIds", () => {
         unownedArePlayable: true,
       }),
     ).toEqual(new Set(["a", "c"]));
+  });
+});
+
+describe("filterCharactersForViewer", () => {
+  const characters = [
+    { id: "a", ownerMemberId: "m-lyra" },
+    { id: "b", ownerMemberId: "m-thorin" },
+    { id: "c", ownerMemberId: null },
+  ];
+
+  it("jogador no Supabase vê só as próprias fichas", () => {
+    expect(
+      filterCharactersForViewer(characters, {
+        role: "player",
+        selfMemberId: "m-lyra",
+        runtimeMode: "supabase",
+      }).map((c) => c.id),
+    ).toEqual(["a"]);
+    expect(
+      filterCharactersForViewer(characters, {
+        role: "player",
+        selfMemberId: "m-novo",
+        runtimeMode: "supabase",
+      }),
+    ).toEqual([]);
+  });
+
+  it("Mestre vê todas; modo demo mantém todas para qualquer papel", () => {
+    expect(
+      filterCharactersForViewer(characters, {
+        role: "gm",
+        selfMemberId: "m-gm",
+        runtimeMode: "supabase",
+      }),
+    ).toHaveLength(3);
+    expect(
+      filterCharactersForViewer(characters, {
+        role: "player",
+        selfMemberId: "m-lyra",
+        runtimeMode: "local-demo",
+      }),
+    ).toHaveLength(3);
+  });
+
+  it("sem participante (vínculo pendente) não mostra nada", () => {
+    expect(filterCharactersForViewer(characters, null)).toEqual([]);
   });
 });

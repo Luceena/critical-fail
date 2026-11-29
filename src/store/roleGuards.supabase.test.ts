@@ -62,6 +62,14 @@ const remote = vi.hoisted(() => {
       }),
     ),
     fetchCampaignMembersRemote: vi.fn(() => ok([])),
+    setCharacterOwnerRemote: vi.fn((characterId: string, memberId: string | null) =>
+      ok({
+        id: characterId,
+        campaignId: "camp-1",
+        ownerMemberId: memberId,
+        updatedAt: "2026-11-29T01:00:00.000Z",
+      }),
+    ),
     insertRollLogToSupabase: vi.fn(() => Promise.resolve()),
     updateCampaignActiveSceneInSupabase: vi.fn(() => Promise.resolve()),
     deleteSceneFromSupabase: vi.fn(() => Promise.resolve()),
@@ -403,6 +411,19 @@ describe("Supabase · Jogador", () => {
     expect(remote.setMemberRoleRemote).not.toHaveBeenCalled();
   });
 
+  it("não entrega nem toma fichas", async () => {
+    const ok = await useCharacterStore
+      .getState()
+      .setCharacterOwner("char-thorin", "m-player");
+    expect(ok).toBe(false);
+    expect(remote.setCharacterOwnerRemote).not.toHaveBeenCalled();
+    expect(
+      useCharacterStore.getState().characters.find((c) => c.id === "char-thorin")
+        ?.ownerMemberId,
+    ).toBe("m-other");
+    expect(lastNotice()).toBe(GM_ONLY_DENIED_MESSAGE);
+  });
+
   it("o seletor de papel do modo demo não funciona no Supabase", () => {
     useRoomStore.getState().setDemoRole("gm");
     expect(useRoomStore.getState().self?.role).toBe("player");
@@ -492,6 +513,26 @@ describe("Supabase · Mestre", () => {
         "scene-2",
       ),
     );
+  });
+
+  it("entrega a ficha a um jogador e atualiza o dono do token dela", async () => {
+    const ok = await useCharacterStore
+      .getState()
+      .setCharacterOwner("char-thorin", "m-player");
+
+    expect(ok).toBe(true);
+    expect(remote.setCharacterOwnerRemote).toHaveBeenCalledWith(
+      "char-thorin",
+      "m-player",
+    );
+    expect(
+      useCharacterStore.getState().characters.find((c) => c.id === "char-thorin")
+        ?.ownerMemberId,
+    ).toBe("m-player");
+    expect(tokenById("tok-thorin")?.ownerMemberId).toBe("m-player");
+
+    await useCharacterStore.getState().setCharacterOwner("char-thorin", null);
+    expect(tokenById("tok-thorin")?.ownerMemberId).toBeNull();
   });
 
   it("promove um membro a Mestre pela RPC set_member_role", async () => {

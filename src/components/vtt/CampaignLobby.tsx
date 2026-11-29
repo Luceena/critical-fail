@@ -181,11 +181,10 @@ export function CampaignLobby() {
   };
 
   return (
-    <div className="min-h-screen bg-[#070a12] text-slate-100 selection:bg-amber-500/30 selection:text-amber-200">
-      <div className="pointer-events-none fixed inset-0 bg-[linear-gradient(to_right,#1e293b24_1px,transparent_1px),linear-gradient(to_bottom,#1e293b24_1px,transparent_1px)] bg-[size:40px_40px]" />
+    <div className="min-h-screen bg-ink text-slate-100 selection:bg-amber-500/30 selection:text-amber-200">
 
       {/* Top Header */}
-      <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-[#070a12]/90 backdrop-blur-md">
+      <header className="sticky top-0 z-20 border-b border-slate-800 bg-ink/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-400 shadow-sm">
@@ -229,7 +228,7 @@ export function CampaignLobby() {
 
       <main className="relative z-10 mx-auto flex max-w-6xl flex-col gap-8 px-4 py-8 sm:px-6 sm:py-10">
         {/* Hero + Botão Abrir Mesa Demo Rápida */}
-        <section className="flex flex-col justify-between gap-6 rounded-2xl border border-slate-800/90 bg-gradient-to-br from-slate-900/90 via-[#0b101d] to-slate-950 p-6 shadow-xl sm:p-8 lg:flex-row lg:items-center">
+        <section className="flex flex-col justify-between gap-6 frame-flat p-6 sm:p-8 lg:flex-row lg:items-center">
           <div className="max-w-2xl space-y-3">
             <p className="inline-flex items-center gap-1.5 font-mono text-xs uppercase tracking-wider text-amber-400">
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
@@ -273,7 +272,7 @@ export function CampaignLobby() {
             <button
               type="button"
               onClick={handleQuickDemo}
-              className="inline-flex cursor-pointer items-center justify-center gap-2.5 rounded-xl bg-amber-500 px-5 py-3.5 text-sm font-extrabold text-slate-950 shadow-[0_0_24px_rgba(245,158,11,0.28)] transition-all hover:bg-amber-400 active:scale-[0.99]"
+              className="inline-flex cursor-pointer items-center justify-center gap-2.5 rounded-xl bg-amber-500 px-5 py-3.5 text-sm font-extrabold text-slate-950 shadow-[0_6px_20px_rgba(0,0,0,0.5)] transition-all hover:bg-amber-400 active:scale-[0.99]"
             >
               <Play className="h-4 w-4 fill-current" aria-hidden="true" />
               Abrir Mesa Demo Rápida

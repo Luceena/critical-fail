@@ -1,23 +1,26 @@
 "use client";
 
-import { type ChangeEvent, type FormEvent, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   Check,
   CloudFog,
-  Compass,
-  Eye,
-  EyeOff,
   Grid3x3,
   Hand,
   ImagePlus,
+  Keyboard,
   Layers,
   MousePointer,
   Plus,
   Radio,
-  RotateCcw,
   Ruler,
   Shapes,
-  Sparkles,
   Swords,
   Trash2,
   UserPlus,
@@ -66,6 +69,42 @@ const BACKDROP_LABELS: Readonly<Record<SceneBackdropTheme, string>> = {
   tavern: "Taverna Rústica",
 };
 
+function RailButton({
+  label,
+  shortcut,
+  pressed,
+  onClick,
+  children,
+}: {
+  label: string;
+  shortcut?: string;
+  pressed: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="group relative">
+      <button
+        type="button"
+        onClick={onClick}
+        aria-pressed={pressed}
+        aria-label={shortcut ? `${label} (${shortcut})` : label}
+        aria-keyshortcuts={shortcut}
+        className="tool-btn"
+      >
+        {children}
+      </button>
+      <span
+        role="tooltip"
+        className="pointer-events-none absolute top-1/2 left-[54px] z-40 hidden -translate-y-1/2 items-center gap-2 rounded-sm bg-[#e8d9b4] px-2.5 py-1.5 text-xs font-bold whitespace-nowrap text-[#1a1410] shadow-lg group-hover:flex group-focus-within:flex"
+      >
+        {label}
+        {shortcut && <kbd className="font-sans opacity-60">{shortcut}</kbd>}
+      </span>
+    </div>
+  );
+}
+
 export function TacticalMapToolbar({
   camera,
   onResetCamera,
@@ -78,7 +117,6 @@ export function TacticalMapToolbar({
   const isGm = self?.role === "gm";
 
   const characters = useCharacterStore((state) => state.characters);
-  const openSheet = useCharacterStore((state) => state.openSheet);
 
   const encounter = useCombatStore((state) => state.encounter);
   const isTurnOrderOpen = useCombatStore((state) => state.isTurnOrderOpen);
@@ -87,7 +125,6 @@ export function TacticalMapToolbar({
   const scenes = useSceneStore((state) => state.scenes);
   const activeSceneId = useSceneStore((state) => state.activeSceneId);
   const activeTool = useSceneStore((state) => state.activeTool);
-  const selectedTokenId = useSceneStore((state) => state.selectedTokenId);
   const distanceMode = useSceneStore((state) => state.distanceMode);
   const templateDraft = useSceneStore((state) => state.templateDraft);
   const pendingSpellAreaPrompt = useSceneStore(
@@ -117,18 +154,13 @@ export function TacticalMapToolbar({
     (state) => state.addTokenFromCharacter,
   );
   const addCustomToken = useSceneStore((state) => state.addCustomToken);
-  const toggleTokenHidden = useSceneStore((state) => state.toggleTokenHidden);
-  const removeToken = useSceneStore((state) => state.removeToken);
-  const attachEmanationToToken = useSceneStore(
-    (state) => state.attachEmanationToToken,
-  );
   const removeAreaTemplate = useSceneStore((state) => state.removeAreaTemplate);
   const setFogEnabled = useSceneStore((state) => state.setFogEnabled);
   const coverAllFog = useSceneStore((state) => state.coverAllFog);
   const revealAllFog = useSceneStore((state) => state.revealAllFog);
 
   const [openPopover, setOpenPopover] = useState<
-    "scenes" | "grid" | "tokens" | "fog" | "templates" | null
+    "scenes" | "grid" | "tokens" | "fog" | "templates" | "help" | null
   >(null);
   const [uploadingMap, setUploadingMap] = useState(false);
   const [newSceneName, setNewSceneName] = useState("");
@@ -148,12 +180,9 @@ export function TacticalMapToolbar({
   const activeScene =
     scenes.find((s) => s.id === activeSceneId) ?? scenes[0] ?? null;
 
-  const selectedToken =
-    activeScene?.tokensState.tokens.find((t) => t.id === selectedTokenId) ??
-    null;
 
   const toggleMenu = (
-    menu: "scenes" | "grid" | "tokens" | "fog" | "templates",
+    menu: "scenes" | "grid" | "tokens" | "fog" | "templates" | "help",
   ) => {
     setOpenPopover((prev) => (prev === menu ? null : menu));
   };
@@ -210,193 +239,213 @@ export function TacticalMapToolbar({
     }
   };
 
+  type PopoverKey = "scenes" | "grid" | "tokens" | "fog" | "templates" | "help";
+
   const baseTools: ReadonlyArray<{
     id: MapTool;
     label: string;
+    shortcut: string;
     icon: typeof MousePointer;
   }> = [
-    { id: "select", label: "Mover", icon: MousePointer },
-    { id: "pan", label: "Mão", icon: Hand },
-    { id: "ruler", label: "Régua", icon: Ruler },
-    { id: "ping", label: "Ping", icon: Radio },
+    { id: "select", label: "Selecionar e mover", shortcut: "V", icon: MousePointer },
+    { id: "pan", label: "Mover o mapa", shortcut: "H", icon: Hand },
+    { id: "ruler", label: "Régua", shortcut: "R", icon: Ruler },
+    { id: "ping", label: "Ping", shortcut: "P", icon: Radio },
   ];
 
+  // Atalhos de teclado das ferramentas (ignorados enquanto se digita)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      const pick = (tool: MapTool) => {
+        e.preventDefault();
+        setActiveTool(tool);
+        setOpenPopover(null);
+      };
+      const menu = (m: PopoverKey) => {
+        e.preventDefault();
+        setOpenPopover((prev) => (prev === m ? null : m));
+      };
+      switch (key) {
+        case "v":
+          pick("select");
+          break;
+        case "h":
+          pick("pan");
+          break;
+        case "r":
+          pick("ruler");
+          break;
+        case "p":
+          pick("ping");
+          break;
+        case "a":
+          e.preventDefault();
+          setActiveTool("template");
+          setOpenPopover((prev) => (prev === "templates" ? null : "templates"));
+          break;
+        case "t":
+          menu("tokens");
+          break;
+        case "i":
+          e.preventDefault();
+          toggleTurnOrder();
+          break;
+        case "?":
+          menu("help");
+          break;
+        case "escape":
+          setOpenPopover(null);
+          setSelectedTokenId(null);
+          if (activeTool !== "select") {
+            setActiveTool("select");
+          }
+          break;
+        default:
+          if (isGm && key === "f") menu("fog");
+          if (isGm && key === "g") menu("grid");
+          if (isGm && key === "s") menu("scenes");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeTool, isGm, setActiveTool, setSelectedTokenId, toggleTurnOrder]);
+
   return (
-    <div className="relative z-30 shrink-0">
-      {/* Barra Principal de Ferramentas Táticas (altura compacta fixa) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/90 bg-slate-950/90 px-2.5 py-1.5 shadow-lg backdrop-blur-md">
-        {/* Ferramentas de Interação */}
-        <div className="flex flex-wrap items-center gap-1">
-          {/* Botão mostrar/recolher Turn Order (Estilo Roll20) */}
-          <button
-            type="button"
-            onClick={toggleTurnOrder}
-            title="Mostrar ou recolher janela flutuante de Ordem de Iniciativa (Turn Order)"
-            className={cn(
-              "inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors",
-              isTurnOrderOpen
-                ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/50"
-                : encounter.active
-                  ? "border border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
-                  : "text-slate-300 hover:bg-slate-800/90 hover:text-slate-100",
-            )}
-          >
-            <Swords className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-            <span>Iniciativa</span>
-            {encounter.active && (
-              <span className="rounded bg-amber-500/25 px-1.5 py-0.2 font-mono text-[10px] font-extrabold text-amber-200">
-                R{encounter.round}
-              </span>
-            )}
-          </button>
+    <>
+      {/* Trilho vertical de ferramentas (esquerda) */}
+      <nav
+        aria-label="Ferramentas do mapa"
+        className="frame absolute top-1/2 left-4 z-30 flex -translate-y-1/2 flex-col gap-1 p-1.5"
+      >
+        {baseTools.map((tool) => {
+          const Icon = tool.icon;
+          return (
+            <RailButton
+              key={tool.id}
+              label={tool.label}
+              shortcut={tool.shortcut}
+              pressed={activeTool === tool.id}
+              onClick={() => {
+                setActiveTool(tool.id);
+                setOpenPopover(null);
+              }}
+            >
+              <Icon className="h-5 w-5" aria-hidden="true" />
+            </RailButton>
+          );
+        })}
 
-          <span className="mx-0.5 h-4 w-px bg-slate-800" />
+        <RailButton
+          label="Áreas de magia"
+          shortcut="A"
+          pressed={activeTool === "template" || openPopover === "templates"}
+          onClick={() => {
+            setActiveTool("template");
+            toggleMenu("templates");
+          }}
+        >
+          <Shapes className="h-5 w-5" aria-hidden="true" />
+        </RailButton>
 
-          {baseTools.map((tool) => {
-            const Icon = tool.icon;
-            const active = activeTool === tool.id;
-            return (
-              <button
-                key={tool.id}
-                type="button"
-                onClick={() => {
-                  setActiveTool(tool.id);
-                  setOpenPopover(null);
-                }}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors",
-                  active
-                    ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/50"
-                    : "text-slate-300 hover:bg-slate-800/90 hover:text-slate-100",
-                )}
-              >
-                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{tool.label}</span>
-              </button>
-            );
-          })}
+        <RailButton
+          label="Tokens"
+          shortcut="T"
+          pressed={openPopover === "tokens"}
+          onClick={() => toggleMenu("tokens")}
+        >
+          <UserPlus className="h-5 w-5" aria-hidden="true" />
+        </RailButton>
 
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTool("template");
-              toggleMenu("templates");
-            }}
-            className={cn(
-              "inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors",
-              activeTool === "template" || openPopover === "templates"
-                ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/50"
-                : "text-slate-300 hover:bg-slate-800/90 hover:text-slate-100",
-            )}
-          >
-            <Shapes className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Áreas 5.5e</span>
-          </button>
+        <RailButton
+          label={encounter.active ? `Iniciativa · Rodada ${encounter.round}` : "Iniciativa"}
+          shortcut="I"
+          pressed={isTurnOrderOpen}
+          onClick={toggleTurnOrder}
+        >
+          <Swords className="h-5 w-5" aria-hidden="true" />
+        </RailButton>
 
-          {/* Menu Tokens disponível para Jogadores (Personagens) e Mestre (Personagens + Monstros) */}
-          <button
-            type="button"
-            onClick={() => toggleMenu("tokens")}
-            className={cn(
-              "inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors",
-              openPopover === "tokens"
-                ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/50"
-                : "text-slate-300 hover:bg-slate-800/90",
-            )}
-          >
-            <UserPlus className="h-3.5 w-3.5 text-emerald-400" />
-            <span>Tokens</span>
-          </button>
+        {isGm && (
+          <>
+            <span aria-hidden="true" className="mx-1.5 my-1 h-px bg-slate-700" />
+            <RailButton
+              label="Névoa de guerra"
+              shortcut="F"
+              pressed={openPopover === "fog" || activeTool.startsWith("fog_")}
+              onClick={() => toggleMenu("fog")}
+            >
+              <CloudFog className="h-5 w-5" aria-hidden="true" />
+            </RailButton>
+            <RailButton
+              label="Cenas e mapa"
+              shortcut="S"
+              pressed={openPopover === "scenes"}
+              onClick={() => toggleMenu("scenes")}
+            >
+              <Layers className="h-5 w-5" aria-hidden="true" />
+            </RailButton>
+            <RailButton
+              label="Grade"
+              shortcut="G"
+              pressed={openPopover === "grid" || activeTool === "calibrate3x3"}
+              onClick={() => toggleMenu("grid")}
+            >
+              <Grid3x3 className="h-5 w-5" aria-hidden="true" />
+            </RailButton>
+          </>
+        )}
 
-          {/* Menus Exclusivos do Mestre */}
-          {isGm && (
-            <>
-              <span className="mx-0.5 h-4 w-px bg-slate-800" />
+        <span aria-hidden="true" className="mx-1.5 my-1 h-px bg-slate-700" />
 
-              <button
-                type="button"
-                onClick={() => toggleMenu("scenes")}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors",
-                  openPopover === "scenes"
-                    ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/50"
-                    : "text-slate-300 hover:bg-slate-800/90",
-                )}
-              >
-                <Layers className="h-3.5 w-3.5 text-amber-400" />
-                <span>Cenas</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => toggleMenu("grid")}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors",
-                  openPopover === "grid" || activeTool === "calibrate3x3"
-                    ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/50"
-                    : "text-slate-300 hover:bg-slate-800/90",
-                )}
-              >
-                <Grid3x3 className="h-3.5 w-3.5 text-sky-400" />
-                <span>Grid</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => toggleMenu("fog")}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors",
-                  openPopover === "fog" || activeTool.startsWith("fog_")
-                    ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/50"
-                    : "text-slate-300 hover:bg-slate-800/90",
-                )}
-              >
-                <CloudFog className="h-3.5 w-3.5 text-purple-400" />
-                <span>Névoa</span>
-              </button>
-            </>
-          )}
-        </div>
-
-        {/* Indicador da Cena + Câmera */}
-        <div className="flex items-center gap-2 text-xs">
-          <span className="hidden items-center gap-1 text-slate-400 sm:inline-flex">
-            <Compass className="h-3.5 w-3.5 text-amber-400" />
-            <strong className="text-slate-200">{activeScene?.name}</strong>
-          </span>
-
-          <button
-            type="button"
-            onClick={() =>
-              setDistanceMode(
-                distanceMode === "grid_5ft" ? "euclidean" : "grid_5ft",
-              )
-            }
-            title="Alternar métrica da régua entre Grade 5 ft (Chebyshev) e Euclidiana"
-            className="cursor-pointer rounded-md border border-slate-800 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-300 hover:border-slate-700"
-          >
-            {distanceMode === "grid_5ft" ? "Grade 5ft" : "Euclid."}
-          </button>
-
-          <button
-            type="button"
-            onClick={onResetCamera}
-            title="Resetar zoom e centralização da câmera"
-            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-300 hover:border-slate-700 hover:text-slate-100"
-          >
-            <RotateCcw className="h-3 w-3" />
-            {Math.round(camera.scale * 100)}%
-          </button>
-        </div>
-      </div>
+        <button
+          type="button"
+          onClick={() =>
+            setDistanceMode(distanceMode === "grid_5ft" ? "euclidean" : "grid_5ft")
+          }
+          title="Métrica da régua: Grade 5 ft (Chebyshev) ou Euclidiana"
+          className="tool-btn h-8 text-[11px] font-bold"
+        >
+          {distanceMode === "grid_5ft" ? "5 ft" : "Euc."}
+        </button>
+        <button
+          type="button"
+          onClick={onResetCamera}
+          title="Resetar zoom e câmera"
+          className="tool-btn h-8 text-[11px] font-bold"
+        >
+          {Math.round(camera.scale * 100)}%
+        </button>
+        <RailButton
+          label="Atalhos"
+          shortcut="?"
+          pressed={openPopover === "help"}
+          onClick={() => toggleMenu("help")}
+        >
+          <Keyboard className="h-5 w-5" aria-hidden="true" />
+        </RailButton>
+      </nav>
 
       {/* Camada Flutuante (`position: absolute`): Popovers e Banners sem empurrar o Canvas! */}
-      <div className="pointer-events-none absolute top-full right-0 left-0 z-30 mt-1.5 flex flex-col gap-1.5">
+      <div className="pointer-events-none absolute top-[84px] left-[84px] z-30 flex w-[min(640px,calc(100vw-120px))] flex-col items-start gap-1.5">
         {/* Banner automático ao conjurar magia de área no mapa (Sphere, Cone, Cube, Line) */}
         {pendingSpellAreaPrompt && activeTool === "template" && (
           <div
             role="status"
-            className="pointer-events-auto flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/60 bg-slate-950/95 px-3.5 py-2 text-xs text-amber-100 shadow-2xl backdrop-blur-md"
+            className="pointer-events-auto flex flex-wrap items-center justify-between gap-2 frame px-3.5 py-2 text-xs text-amber-100"
           >
             <div className="flex flex-wrap items-center gap-2">
               <WandSparkles
@@ -451,7 +500,7 @@ export function TacticalMapToolbar({
 
         {/* Barra contextual de Polígono de Fog quando em desenho */}
         {activeTool === "fog_polygon" && (
-          <div className="pointer-events-auto flex items-center justify-between rounded-xl border border-purple-500/50 bg-slate-950/95 px-3.5 py-2 text-xs text-purple-200 shadow-2xl backdrop-blur-md">
+          <div className="pointer-events-auto flex items-center justify-between frame gap-3 px-3.5 py-2 text-xs text-purple-200">
             <span>
               Clique no mapa para marcar os vértices da área a revelar (
               <strong>{polygonVertexCount}</strong> vértices marcados).
@@ -478,7 +527,7 @@ export function TacticalMapToolbar({
 
         {/* Barra contextual quando Calibrador 3x3 está ativo */}
         {activeTool === "calibrate3x3" && (
-          <div className="pointer-events-auto flex items-center justify-between rounded-xl border border-sky-500/50 bg-slate-950/95 px-3.5 py-2 text-xs text-sky-200 shadow-2xl backdrop-blur-md">
+          <div className="pointer-events-auto flex items-center justify-between frame gap-3 px-3.5 py-2 text-xs text-sky-200">
             <span>
               <strong>Calibrar Grid 3x3:</strong> arraste um retângulo cobrindo
               exatamente <strong>3x3 quadrados</strong> da arte do mapa para
@@ -494,98 +543,9 @@ export function TacticalMapToolbar({
           </div>
         )}
 
-        {/* Barra contextual compacta de Token Selecionado (flutuante à direita para não cobrir o Turn Order) */}
-        {selectedToken && !openPopover && (
-          <div className="pointer-events-auto ml-auto flex max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-700/90 bg-slate-950/92 px-3 py-1.5 text-xs shadow-2xl backdrop-blur-md">
-            <div className="flex items-center gap-2">
-              <span
-                className="h-2.5 w-2.5 rounded-full"
-                style={{ backgroundColor: selectedToken.color }}
-              />
-              <strong>{selectedToken.name}</strong>
-              <span className="font-mono text-[11px] text-slate-400">
-                ({formatDistance(selectedToken.sizeFeet, distanceUnit)})
-              </span>
-              {selectedToken.hiddenFromPlayers && (
-                <span className="rounded bg-purple-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-purple-300">
-                  Invisível p/ Jogadores
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {selectedToken.characterId && (
-                <button
-                  type="button"
-                  onClick={() => openSheet(selectedToken.characterId!)}
-                  className="cursor-pointer rounded bg-amber-500/20 px-2 py-1 font-semibold text-amber-200 hover:bg-amber-500/30"
-                >
-                  Abrir Ficha
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() =>
-                  attachEmanationToToken(
-                    selectedToken.id,
-                    15,
-                    `Emanation (${selectedToken.name})`,
-                    selectedToken.color,
-                  )
-                }
-                className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-slate-200 hover:bg-slate-700"
-              >
-                <Sparkles className="h-3 w-3 text-amber-400" />
-                Emanation ({formatDistance(15, distanceUnit)})
-              </button>
-
-              {isGm && (
-                <button
-                  type="button"
-                  onClick={() => toggleTokenHidden(selectedToken.id)}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-slate-200 hover:bg-slate-700"
-                >
-                  {selectedToken.hiddenFromPlayers ? (
-                    <>
-                      <Eye className="h-3 w-3 text-emerald-400" />
-                      Revelar Token
-                    </>
-                  ) : (
-                    <>
-                      <EyeOff className="h-3 w-3 text-purple-400" />
-                      Ocultar
-                    </>
-                  )}
-                </button>
-              )}
-
-              {(isGm || Boolean(selectedToken.characterId)) && (
-                <button
-                  type="button"
-                  onClick={() => removeToken(selectedToken.id)}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-rose-200 hover:bg-rose-500/25"
-                >
-                  <Trash2 className="h-3 w-3" />
-                  Remover
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setSelectedTokenId(null)}
-                aria-label="Desmarcar token"
-                className="cursor-pointer p-1 text-slate-400 hover:text-slate-200"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* POPOVER: Áreas de Efeito D&D 5.5e */}
         {openPopover === "templates" && activeScene && (
-          <div className="pointer-events-auto space-y-3 rounded-xl border border-slate-700/90 bg-slate-950/95 p-3.5 text-xs shadow-2xl backdrop-blur-md">
+          <div className="pointer-events-auto space-y-3 frame p-3.5 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               {AREA_KINDS.map((kind) => (
                 <button
@@ -703,7 +663,7 @@ export function TacticalMapToolbar({
 
         {/* POPOVER: Tokens (Personagens para todos; Monstros/NPCs exclusivos do Mestre) */}
         {openPopover === "tokens" && activeScene && (
-          <div className="pointer-events-auto space-y-3 rounded-xl border border-slate-700/90 bg-slate-950/95 p-3.5 text-xs shadow-2xl backdrop-blur-md">
+          <div className="pointer-events-auto space-y-3 frame p-3.5 text-xs">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <span className="mb-1.5 block font-semibold text-slate-200">
@@ -846,7 +806,7 @@ export function TacticalMapToolbar({
 
         {/* POPOVER MESTRE: Cenas & Upload WebP */}
         {isGm && openPopover === "scenes" && activeScene && (
-          <div className="pointer-events-auto space-y-3 rounded-xl border border-slate-700/90 bg-slate-950/95 p-3.5 text-xs shadow-2xl backdrop-blur-md">
+          <div className="pointer-events-auto space-y-3 frame p-3.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 {scenes.map((sc) => (
@@ -960,7 +920,7 @@ export function TacticalMapToolbar({
 
         {/* POPOVER MESTRE: Configuração da Grade & Calibrador 3x3 */}
         {isGm && openPopover === "grid" && activeScene && (
-          <div className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-xl border border-slate-700/90 bg-slate-950/95 p-3.5 text-xs shadow-2xl backdrop-blur-md">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-3 frame p-3.5 text-xs">
             <label className="flex items-center gap-1.5">
               <span className="text-slate-400">Quadrado (px):</span>
               <input
@@ -1054,7 +1014,7 @@ export function TacticalMapToolbar({
 
         {/* POPOVER MESTRE: Fog of War (Névoa de Guerra) */}
         {isGm && openPopover === "fog" && activeScene && (
-          <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl border border-slate-700/90 bg-slate-950/95 p-3.5 text-xs shadow-2xl backdrop-blur-md">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-2 frame p-3.5 text-xs">
             <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 font-semibold text-slate-200">
               <input
                 type="checkbox"
@@ -1135,7 +1095,49 @@ export function TacticalMapToolbar({
             </button>
           </div>
         )}
+
+        {/* POPOVER: Atalhos de teclado */}
+        {openPopover === "help" && (
+          <div className="frame pointer-events-auto w-80 p-4 text-sm">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="font-display text-sm font-bold text-slate-100">
+                Atalhos
+              </h3>
+              <button
+                type="button"
+                onClick={() => setOpenPopover(null)}
+                className="cursor-pointer p-1 text-slate-400 hover:text-slate-200"
+                aria-label="Fechar atalhos"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+              {[
+                ["V · H · R · P", "Selecionar · Mão · Régua · Ping"],
+                ["A · T · I", "Áreas · Tokens · Iniciativa"],
+                ...(isGm ? [["F · S · G", "Névoa · Cenas · Grade"]] : []),
+                ["Esc", "Desmarcar e voltar a Selecionar"],
+                ["Roda do mouse", "Zoom"],
+                ["Espaço / botão do meio", "Arrastar o mapa"],
+                ["Botão direito", "Régua rápida"],
+                ["Shift + clique", "Ping"],
+                ["Alt ao arrastar", "Mover sem encaixar na grade"],
+                ["Duplo clique no token", "Abrir ficha"],
+              ].map(([k, v]) => (
+                <div key={k} className="contents">
+                  <dt>
+                    <kbd className="rounded-sm border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-sans font-bold text-amber-300">
+                      {k}
+                    </kbd>
+                  </dt>
+                  <dd className="text-slate-300">{v}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        )}
       </div>
-    </div>
+    </>
   );
 }

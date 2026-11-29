@@ -21,6 +21,7 @@ import {
   feetDistanceToCanvasPx,
   feetToCanvasPx,
   formatDistance,
+  getEffectiveSpeedFeet,
   getTokenCenterFeet,
   measureTacticalDistanceFeet,
   projectEncounterForViewer,
@@ -29,6 +30,12 @@ import {
   type GridCalibration,
 } from "@/engine";
 import { resolveMediaAssetUrl } from "@/lib/media";
+import {
+  dispositionFrameColor,
+  initialsOf,
+  temperColor,
+} from "@/lib/ui/color";
+import { useCanvasFonts } from "@/lib/ui/useCanvasFonts";
 import {
   useCharacterStore,
   useCombatStore,
@@ -52,6 +59,12 @@ export interface TacticalMapStageInnerProps {
 }
 
 const MIN_SCALE = 0.35;
+/** Cores do tema aplicadas ao canvas (Konva não lê CSS). */
+const INK = "#0a0806";
+const PARCHMENT = "#ece3d0";
+const GOLD = "#e2c07a";
+const LEGACY_GRID_COLOR = "#334155";
+const DEFAULT_GRID_COLOR = "#0a0806";
 const MAX_SCALE = 3.0;
 
 function ProceduralBackdrop({
@@ -66,10 +79,10 @@ function ProceduralBackdrop({
   gridSizePx: number;
 }) {
   const palette = {
-    crypt: { base: "#0a0e17", accent: "#141c2c", detail: "#1e293b" },
-    forest: { base: "#07130e", accent: "#0d2118", detail: "#143325" },
-    arcane: { base: "#0c091a", accent: "#171130", detail: "#312e81" },
-    tavern: { base: "#17100b", accent: "#261a12", detail: "#452c1e" },
+    crypt: { base: "#14110e", accent: "#4a4239", detail: "#2c2620" },
+    forest: { base: "#0f140c", accent: "#34402a", detail: "#1f2a17" },
+    arcane: { base: "#120f18", accent: "#3a3346", detail: "#5b4a86" },
+    tavern: { base: "#1a120c", accent: "#5a4330", detail: "#3a2a1c" },
   }[theme];
 
   return (
@@ -81,7 +94,9 @@ function ProceduralBackdrop({
         width={Math.max(0, widthPx - gridSizePx * 2)}
         height={Math.max(0, heightPx - gridSizePx * 2)}
         fill={palette.accent}
-        cornerRadius={8}
+        shadowColor="#000000"
+        shadowBlur={gridSizePx * 0.8}
+        shadowOpacity={0.9}
       />
 
       {theme === "crypt" && (
@@ -94,9 +109,12 @@ function ProceduralBackdrop({
                 x={col * gridSizePx + gridSizePx / 2}
                 y={row * gridSizePx + gridSizePx / 2}
                 radius={gridSizePx * 0.38}
-                fill="#1e293b"
-                stroke="#475569"
-                strokeWidth={2}
+                fill="#2c2620"
+                stroke="#0d0b09"
+                strokeWidth={4}
+                shadowColor="#000000"
+                shadowBlur={10}
+                shadowOpacity={0.7}
               />
             )),
           )}
@@ -106,10 +124,13 @@ function ProceduralBackdrop({
             y={5.5 * gridSizePx}
             width={2 * gridSizePx}
             height={3 * gridSizePx}
-            fill="#1f2937"
-            stroke="#f59e0b"
-            strokeWidth={1.5}
-            cornerRadius={4}
+            fill="#2c2620"
+            stroke="#a7843f"
+            strokeWidth={2}
+            cornerRadius={2}
+            shadowColor="#000000"
+            shadowBlur={12}
+            shadowOpacity={0.7}
           />
         </>
       )}
@@ -139,9 +160,12 @@ function ProceduralBackdrop({
             x={10 * gridSizePx}
             y={7 * gridSizePx}
             radius={gridSizePx * 0.42}
-            fill="#7c2d12"
-            stroke="#fb923c"
+            fill="#5a2a1f"
+            stroke="#d98b2b"
             strokeWidth={2}
+            shadowColor="#d98b2b"
+            shadowBlur={gridSizePx}
+            shadowOpacity={0.8}
           />
         </>
       )}
@@ -151,10 +175,10 @@ function ProceduralBackdrop({
           x={widthPx / 2}
           y={heightPx / 2}
           radius={gridSizePx * 3.5}
-          stroke="#6366f1"
+          stroke="#9a7fd0"
           strokeWidth={2}
           dash={[8, 6]}
-          opacity={0.5}
+          opacity={0.6}
         />
       )}
 
@@ -163,8 +187,8 @@ function ProceduralBackdrop({
         y={0}
         width={widthPx}
         height={heightPx}
-        stroke="#334155"
-        strokeWidth={2}
+        stroke="#0d0b09"
+        strokeWidth={4}
       />
     </Group>
   );
@@ -251,6 +275,11 @@ export default function TacticalMapStageInner({
     Record<string, HTMLImageElement>
   >({});
   const [animNow, setAnimNow] = useState(0);
+  const [dragOrigin, setDragOrigin] = useState<{
+    tokenId: string;
+    topLeftFeet: TacticalPointFeet;
+  } | null>(null);
+  const fonts = useCanvasFonts();
 
   const activeScene =
     scenes.find((s) => s.id === activeSceneId) ?? scenes[0] ?? null;
@@ -697,6 +726,11 @@ export default function TacticalMapStageInner({
     hLines.push(y);
   }
   const gridLines = { vLines, hLines };
+  const storedGridColor = activeScene.tokensState.gridColor;
+  const gridStroke =
+    !storedGridColor || storedGridColor === LEGACY_GRID_COLOR
+      ? DEFAULT_GRID_COLOR
+      : storedGridColor;
 
   const hiddenTokenIds = new Set(
     tokensList.filter((t) => Boolean(t.hiddenFromPlayers)).map((t) => t.id),
@@ -760,9 +794,12 @@ export default function TacticalMapStageInner({
             width={160}
             align="center"
             text={labelStr}
-            fontSize={11}
+            fontSize={12}
+            fontFamily={fonts.display}
             fontStyle="bold"
-            fill="#f8fafc"
+            fill="#f3dca6"
+            shadowColor="#000000"
+            shadowBlur={4}
             listening={false}
           />
         </Group>
@@ -813,9 +850,12 @@ export default function TacticalMapStageInner({
             width={wPx}
             align="center"
             text={labelStr}
-            fontSize={11}
+            fontSize={12}
+            fontFamily={fonts.display}
             fontStyle="bold"
-            fill="#fde68a"
+            fill="#f3dca6"
+            shadowColor="#000000"
+            shadowBlur={4}
             listening={false}
           />
         </Group>
@@ -858,9 +898,12 @@ export default function TacticalMapStageInner({
             width={140}
             align="center"
             text={labelStr}
-            fontSize={11}
+            fontSize={12}
+            fontFamily={fonts.display}
             fontStyle="bold"
-            fill="#f8fafc"
+            fill="#f3dca6"
+            shadowColor="#000000"
+            shadowBlur={4}
             listening={false}
           />
         )}
@@ -890,31 +933,46 @@ export default function TacticalMapStageInner({
       <Group key={key} listening={false}>
         <Line
           points={[startPx.x, startPx.y, endPx.x, endPx.y]}
+          stroke={INK}
+          strokeWidth={5}
+          opacity={0.55}
+        />
+        <Line
+          points={[startPx.x, startPx.y, endPx.x, endPx.y]}
           stroke={color}
           strokeWidth={2.5}
-          dash={[8, 5]}
+          dash={[10, 6]}
         />
-        <Circle x={startPx.x} y={startPx.y} radius={5} fill={color} />
-        <Circle x={endPx.x} y={endPx.y} radius={5} fill={color} />
+        <Circle x={startPx.x} y={startPx.y} radius={4} fill={color} />
+        <Circle
+          x={endPx.x}
+          y={endPx.y}
+          radius={6}
+          fill={color}
+          stroke={INK}
+          strokeWidth={2}
+        />
         <Rect
-          x={midX - 68}
-          y={midY - 26}
-          width={136}
-          height={22}
-          cornerRadius={6}
-          fill="#090d16"
-          stroke={color}
-          strokeWidth={1.2}
+          x={midX - 74}
+          y={midY - 30}
+          width={148}
+          height={24}
+          cornerRadius={3}
+          fill={PARCHMENT}
+          shadowColor="#000000"
+          shadowBlur={8}
+          shadowOpacity={0.6}
         />
         <Text
-          x={midX - 68}
-          y={midY - 20}
-          width={136}
+          x={midX - 74}
+          y={midY - 24}
+          width={148}
           align="center"
           text={text}
-          fontSize={11}
+          fontSize={13}
+          fontFamily={fonts.sans}
           fontStyle="bold"
-          fill="#fef3c7"
+          fill="#1a1410"
         />
       </Group>
     );
@@ -924,7 +982,7 @@ export default function TacticalMapStageInner({
     <div
       ref={containerRef}
       onContextMenu={(e) => e.preventDefault()}
-      className="relative min-h-[380px] w-full flex-1 overflow-hidden rounded-xl border border-slate-800/90 bg-[#05070d] shadow-2xl"
+      className="absolute inset-0 overflow-hidden bg-ink"
     >
       <Stage
         ref={stageRef}
@@ -973,7 +1031,7 @@ export default function TacticalMapStageInner({
             <Line
               key={`v-${x}`}
               points={[x, 0, x, mapHeightPx]}
-              stroke={activeScene.tokensState.gridColor ?? "#475569"}
+              stroke={gridStroke}
               strokeWidth={1}
             />
           ))}
@@ -981,7 +1039,7 @@ export default function TacticalMapStageInner({
             <Line
               key={`h-${y}`}
               points={[0, y, mapWidthPx, y]}
-              stroke={activeScene.tokensState.gridColor ?? "#475569"}
+              stroke={gridStroke}
               strokeWidth={1}
             />
           ))}
@@ -1024,8 +1082,114 @@ export default function TacticalMapStageInner({
               "local-ruler",
               localRuler.fromFeet,
               localRuler.toFeet,
-              "#fbbf24",
+              "#e8d9b4",
             )}
+
+          {/* Prévia de movimento: distância arrastada e deslocamento restante */}
+          {(() => {
+            if (!dragOrigin) {
+              return null;
+            }
+            const draggedTok = tokensList.find(
+              (t) => t.id === dragOrigin.tokenId,
+            );
+            if (!draggedTok) {
+              return null;
+            }
+            const currentTopLeft =
+              ephemeralTokenPositions[draggedTok.id] ?? draggedTok.position;
+            const fromCenter = getTokenCenterFeet(
+              dragOrigin.topLeftFeet,
+              draggedTok.sizeFeet,
+            );
+            const toCenter = getTokenCenterFeet(
+              currentTopLeft,
+              draggedTok.sizeFeet,
+            );
+            const moved = measureTacticalDistanceFeet(
+              fromCenter,
+              toCenter,
+              distanceMode,
+            );
+            if (moved.distanceFeet <= 0) {
+              return null;
+            }
+            const linked = draggedTok.characterId
+              ? characterMap.get(draggedTok.characterId)
+              : undefined;
+            const speedFeet = linked
+              ? getEffectiveSpeedFeet(
+                  linked.sheet.speedFeet,
+                  linked.sheet.exhaustion,
+                )
+              : null;
+            const exceeds =
+              speedFeet !== null && moved.distanceFeet > speedFeet;
+            const tone = exceeds ? "#e0806b" : "#e8d9b4";
+            const label =
+              speedFeet === null
+                ? formatDistance(moved.distanceFeet, distanceUnit)
+                : exceeds
+                  ? `${formatDistance(moved.distanceFeet, distanceUnit)} · excede ${formatDistance(moved.distanceFeet - speedFeet, distanceUnit)}`
+                  : `${formatDistance(moved.distanceFeet, distanceUnit)} · restam ${formatDistance(speedFeet - moved.distanceFeet, distanceUnit)}`;
+            const fromPx = feetToCanvasPx(fromCenter, grid);
+            const toPx = feetToCanvasPx(toCenter, grid);
+            const ghostRadius = Math.max(
+              12,
+              feetDistanceToCanvasPx(draggedTok.sizeFeet, grid.gridSizePx) / 2 -
+                3,
+            );
+            const labelW = Math.max(120, label.length * 7 + 20);
+            return (
+              <Group listening={false}>
+                <Circle
+                  x={fromPx.x}
+                  y={fromPx.y}
+                  radius={ghostRadius}
+                  stroke={tone}
+                  strokeWidth={2}
+                  dash={[5, 4]}
+                  opacity={0.7}
+                />
+                <Line
+                  points={[fromPx.x, fromPx.y, toPx.x, toPx.y]}
+                  stroke={INK}
+                  strokeWidth={5}
+                  opacity={0.5}
+                />
+                <Line
+                  points={[fromPx.x, fromPx.y, toPx.x, toPx.y]}
+                  stroke={tone}
+                  strokeWidth={2.5}
+                  dash={[10, 6]}
+                />
+                <Rect
+                  x={toPx.x - labelW / 2}
+                  y={toPx.y - ghostRadius - 34}
+                  width={labelW}
+                  height={24}
+                  cornerRadius={3}
+                  fill={exceeds ? "#3a1d16" : PARCHMENT}
+                  stroke={exceeds ? "#e0806b" : undefined}
+                  strokeWidth={exceeds ? 1 : 0}
+                  shadowColor="#000000"
+                  shadowBlur={8}
+                  shadowOpacity={0.6}
+                />
+                <Text
+                  x={toPx.x - labelW / 2}
+                  y={toPx.y - ghostRadius - 28}
+                  width={labelW}
+                  align="center"
+                  text={label}
+                  fontSize={13}
+                  fontFamily={fonts.sans}
+                  fontStyle="bold"
+                  fill={exceeds ? "#f6d0c5" : "#1a1410"}
+                />
+              </Group>
+            );
+          })()}
 
           {pings.map((ping) => {
             const elapsed = Math.max(0, animNow - ping.createdAt);
@@ -1045,7 +1209,7 @@ export default function TacticalMapStageInner({
                   x={pPx.x}
                   y={pPx.y}
                   radius={4 + progress * grid.gridSizePx * 0.7}
-                  stroke="#fef08a"
+                  stroke="#f3dca6"
                   strokeWidth={2}
                   opacity={1 - progress}
                 />
@@ -1055,9 +1219,12 @@ export default function TacticalMapStageInner({
                   width={120}
                   align="center"
                   text={ping.authorName}
-                  fontSize={11}
+                  fontSize={12}
+                  fontFamily={fonts.sans}
                   fontStyle="bold"
                   fill={ping.color}
+                  shadowColor="#000000"
+                  shadowBlur={4}
                   opacity={1 - progress * 0.8}
                 />
               </Group>
@@ -1104,12 +1271,11 @@ export default function TacticalMapStageInner({
               !spacePressed &&
               (viewerRole === "gm" || tok.disposition === "ally");
 
-            const ringColor =
-              tok.disposition === "hostile"
-                ? "#ef4444"
-                : tok.disposition === "ally"
-                  ? "#10b981"
-                  : "#f59e0b";
+            const frameColor = dispositionFrameColor(tok.disposition);
+            const discColor = temperColor(tok.color);
+            const isDown = hpMax > 0 && hpCurrent <= 0;
+            const showHpBar = tok.disposition !== "hostile" || viewerRole === "gm";
+            const initialsFontSize = Math.max(12, Math.round(sizePx * 0.28));
 
             const hpRatio = Math.min(
               1,
@@ -1161,6 +1327,9 @@ export default function TacticalMapStageInner({
                     openSheet(tok.characterId);
                   }
                 }}
+                onDragStart={() => {
+                  setDragOrigin({ tokenId: tok.id, topLeftFeet: tok.position });
+                }}
                 onDragMove={(ev) => {
                   const rawFeet = canvasPxToFeet(
                     { x: ev.target.x(), y: ev.target.y() },
@@ -1181,38 +1350,23 @@ export default function TacticalMapStageInner({
                     grid,
                   );
                   commitTokenMove(tok.id, rawFeet, Boolean(ev.evt.altKey));
+                  setDragOrigin(null);
                 }}
               >
-                {/* Destaque dourado de Turno Ativo no encontro */}
+                {/* Brilho dourado de Turno Ativo */}
                 {isActiveTurn && (
-                  <Group listening={false}>
-                    <Circle
-                      x={sizePx / 2}
-                      y={sizePx / 2}
-                      radius={radiusPx + 8}
-                      fill="rgba(251, 191, 36, 0.16)"
-                      stroke="#fbbf24"
-                      strokeWidth={2.5}
-                    />
-                    <Rect
-                      x={sizePx / 2 - 22}
-                      y={-22}
-                      width={44}
-                      height={12}
-                      cornerRadius={3}
-                      fill="#fbbf24"
-                    />
-                    <Text
-                      x={sizePx / 2 - 22}
-                      y={-20.5}
-                      width={44}
-                      align="center"
-                      text="TURNO"
-                      fontSize={8}
-                      fontStyle="bold"
-                      fill="#090d16"
-                    />
-                  </Group>
+                  <Circle
+                    x={sizePx / 2}
+                    y={sizePx / 2}
+                    radius={radiusPx + 6}
+                    fill="rgba(226, 192, 122, 0.14)"
+                    stroke={GOLD}
+                    strokeWidth={3}
+                    shadowColor={GOLD}
+                    shadowBlur={18}
+                    shadowOpacity={0.9}
+                    listening={false}
+                  />
                 )}
 
                 {/* Anel de seleção */}
@@ -1220,21 +1374,25 @@ export default function TacticalMapStageInner({
                   <Circle
                     x={sizePx / 2}
                     y={sizePx / 2}
-                    radius={radiusPx + 4}
-                    stroke="#fbbf24"
+                    radius={radiusPx + (isActiveTurn ? 10 : 5)}
+                    stroke={PARCHMENT}
                     strokeWidth={2}
-                    dash={[5, 3]}
+                    listening={false}
                   />
                 )}
 
-                {/* Corpo circular do Token */}
+                {/* Disco do token com sombra e borda escura */}
                 <Circle
                   x={sizePx / 2}
                   y={sizePx / 2}
                   radius={radiusPx}
-                  fill={tok.color}
-                  stroke={ringColor}
-                  strokeWidth={3}
+                  fill={discColor}
+                  stroke={INK}
+                  strokeWidth={4}
+                  shadowColor="#000000"
+                  shadowBlur={10}
+                  shadowOffsetY={2}
+                  shadowOpacity={0.75}
                 />
 
                 {avatarImg ? (
@@ -1245,127 +1403,169 @@ export default function TacticalMapStageInner({
                     width={(radiusPx - 3) * 2}
                     height={(radiusPx - 3) * 2}
                     cornerRadius={radiusPx}
+                    listening={false}
                   />
                 ) : (
                   <Text
                     x={0}
-                    y={sizePx / 2 - 7}
+                    y={sizePx / 2 - initialsFontSize / 2 + 1}
                     width={sizePx}
                     align="center"
-                    text={name.slice(0, 2).toUpperCase()}
-                    fontSize={Math.max(12, Math.round(sizePx * 0.24))}
+                    text={initialsOf(name)}
+                    fontSize={initialsFontSize}
+                    fontFamily={fonts.display}
                     fontStyle="bold"
-                    fill="#0f172a"
+                    fill={PARCHMENT}
+                    shadowColor="#000000"
+                    shadowBlur={3}
                     listening={false}
                   />
                 )}
 
-                {/* Barra de PV no topo do token */}
-                <Rect
-                  x={4}
-                  y={-8}
-                  width={sizePx - 8}
-                  height={5}
-                  cornerRadius={2}
-                  fill="#0f172a"
-                  stroke="#334155"
-                  strokeWidth={0.8}
+                {/* Moldura por disposição (tracejada quando oculto) */}
+                <Circle
+                  x={sizePx / 2}
+                  y={sizePx / 2}
+                  radius={radiusPx - 1}
+                  stroke={frameColor}
+                  strokeWidth={3}
+                  dash={tok.hiddenFromPlayers ? [5, 4] : undefined}
                   listening={false}
                 />
-                <Rect
-                  x={4}
-                  y={-8}
-                  width={Math.max(0, (sizePx - 8) * hpRatio)}
-                  height={5}
-                  cornerRadius={2}
-                  fill={hpRatio <= 0.25 ? "#ef4444" : "#10b981"}
-                  listening={false}
-                />
-                {hpTemp > 0 && (
-                  <Circle
-                    x={sizePx - 6}
-                    y={-5}
-                    radius={4}
-                    fill="#38bdf8"
-                    listening={false}
-                  />
+
+                {/* Caído (0 PV) */}
+                {isDown && (
+                  <Group listening={false}>
+                    <Circle
+                      x={sizePx / 2}
+                      y={sizePx / 2}
+                      radius={radiusPx}
+                      fill="rgba(10, 8, 6, 0.6)"
+                    />
+                    <Line
+                      points={[
+                        sizePx * 0.3,
+                        sizePx * 0.3,
+                        sizePx * 0.7,
+                        sizePx * 0.7,
+                      ]}
+                      stroke="#c2412d"
+                      strokeWidth={3}
+                      lineCap="round"
+                    />
+                    <Line
+                      points={[
+                        sizePx * 0.7,
+                        sizePx * 0.3,
+                        sizePx * 0.3,
+                        sizePx * 0.7,
+                      ]}
+                      stroke="#c2412d"
+                      strokeWidth={3}
+                      lineCap="round"
+                    />
+                  </Group>
                 )}
 
-                {/* Badges de Concentração e Exaustão */}
+                {/* Barra de PV sob o token (inimigos: só o Mestre vê) */}
+                {showHpBar && (
+                  <Group listening={false}>
+                    <Rect
+                      x={sizePx * 0.12}
+                      y={sizePx + 1}
+                      width={sizePx * 0.76}
+                      height={5}
+                      cornerRadius={1}
+                      fill="#2b1712"
+                      stroke={INK}
+                      strokeWidth={1}
+                    />
+                    <Rect
+                      x={sizePx * 0.12}
+                      y={sizePx + 1}
+                      width={Math.max(0, sizePx * 0.76 * hpRatio)}
+                      height={5}
+                      cornerRadius={1}
+                      fill={
+                        hpRatio > 0.5
+                          ? "#7aa64e"
+                          : hpRatio > 0.25
+                            ? "#c9902e"
+                            : "#c2412d"
+                      }
+                    />
+                    {hpTemp > 0 && (
+                      <Circle
+                        x={sizePx * 0.88 + 4}
+                        y={sizePx + 3.5}
+                        radius={3.5}
+                        fill="#7fb0ff"
+                        stroke={INK}
+                        strokeWidth={1}
+                      />
+                    )}
+                  </Group>
+                )}
+
+                {/* Concentração: medalhão dourado no canto superior direito */}
                 {isConcentrating && (
-                  <Rect
-                    x={sizePx - 16}
-                    y={2}
-                    width={14}
-                    height={12}
-                    cornerRadius={3}
-                    fill="#f59e0b"
-                    listening={false}
-                  />
-                )}
-                {isConcentrating && (
-                  <Text
-                    x={sizePx - 16}
-                    y={3.5}
-                    width={14}
-                    align="center"
-                    text="C"
-                    fontSize={9}
-                    fontStyle="bold"
-                    fill="#090d16"
-                    listening={false}
-                  />
+                  <Group x={sizePx - 6} y={6} listening={false}>
+                    <Circle radius={8} fill={INK} stroke={GOLD} strokeWidth={1.5} />
+                    <Circle radius={3.5} stroke={GOLD} strokeWidth={1.5} />
+                  </Group>
                 )}
 
+                {/* Exaustão */}
                 {exhaustion > 0 && (
-                  <Rect
-                    x={2}
-                    y={2}
-                    width={18}
-                    height={12}
-                    cornerRadius={3}
-                    fill="#be123c"
-                    listening={false}
-                  />
-                )}
-                {exhaustion > 0 && (
-                  <Text
-                    x={2}
-                    y={3.5}
-                    width={18}
-                    align="center"
-                    text={`E${exhaustion}`}
-                    fontSize={8}
-                    fontStyle="bold"
-                    fill="#fff1f2"
-                    listening={false}
-                  />
+                  <Group x={0} y={0} listening={false}>
+                    <Rect
+                      width={20}
+                      height={13}
+                      cornerRadius={2}
+                      fill="#862c21"
+                      stroke={INK}
+                      strokeWidth={1}
+                    />
+                    <Text
+                      y={2}
+                      width={20}
+                      align="center"
+                      text={`E${exhaustion}`}
+                      fontSize={9}
+                      fontFamily={fonts.sans}
+                      fontStyle="bold"
+                      fill="#fff1ec"
+                    />
+                  </Group>
                 )}
 
-                {/* Badges compactos de Condições D&D 5.5e */}
+                {/* Condições D&D 5.5e (até 3) */}
                 {activeConditions.slice(0, 3).map((cond, cIdx) => {
                   const meta = CONDITIONS_55E[cond.key];
                   return (
                     <Group
                       key={cond.key}
-                      x={2 + cIdx * 20}
-                      y={sizePx - 12}
+                      x={cIdx * 20}
+                      y={sizePx - 13}
                       listening={false}
                     >
                       <Rect
-                        width={18}
-                        height={11}
-                        cornerRadius={3}
+                        width={19}
+                        height={12}
+                        cornerRadius={2}
                         fill={meta.color}
+                        stroke={INK}
+                        strokeWidth={1}
                       />
                       <Text
-                        y={1.5}
-                        width={18}
+                        y={2}
+                        width={19}
                         align="center"
                         text={meta.shortBadge}
-                        fontSize={7.5}
+                        fontSize={8}
+                        fontFamily={fonts.sans}
                         fontStyle="bold"
-                        fill="#090d16"
+                        fill={INK}
                       />
                     </Group>
                   );
@@ -1373,14 +1573,18 @@ export default function TacticalMapStageInner({
 
                 {/* Placa de Nome */}
                 <Text
-                  x={-24}
-                  y={sizePx + 3}
-                  width={sizePx + 48}
+                  x={-30}
+                  y={sizePx + (showHpBar ? 9 : 4)}
+                  width={sizePx + 60}
                   align="center"
                   text={name}
-                  fontSize={10}
+                  fontSize={11}
+                  fontFamily={fonts.sans}
                   fontStyle="bold"
-                  fill="#e2e8f0"
+                  fill={isActiveTurn ? "#f3dca6" : PARCHMENT}
+                  shadowColor="#000000"
+                  shadowBlur={4}
+                  shadowOpacity={1}
                   listening={false}
                 />
               </Group>
@@ -1400,14 +1604,14 @@ export default function TacticalMapStageInner({
                 y={-grid.gridSizePx * 4}
                 width={mapWidthPx + grid.gridSizePx * 8}
                 height={mapHeightPx + grid.gridSizePx * 8}
-                fill="#03050a"
+                fill="#0a0806"
               />
             )}
 
             {(activeScene.fogState.operations ?? []).map((op) => {
               const comp =
                 op.mode === "reveal" ? "destination-out" : "source-over";
-              const paint = op.mode === "reveal" ? "#000000" : "#03050a";
+              const paint = op.mode === "reveal" ? "#000000" : "#0a0806";
 
               if (op.shape === "rect") {
                 const p = feetToCanvasPx(
@@ -1599,11 +1803,6 @@ export default function TacticalMapStageInner({
         </Layer>
       </Stage>
 
-      {/* Dica discreta de atalhos no canto inferior do canvas */}
-      <div className="pointer-events-none absolute right-3 bottom-2 rounded-md bg-slate-950/80 px-2 py-0.5 font-mono text-[10px] text-slate-400">
-        Scroll: Zoom · Espaço/Meio: Pan · Botão Direito: Régua · Alt: Livre ·
-        2x Clique: Ficha
-      </div>
     </div>
   );
 }

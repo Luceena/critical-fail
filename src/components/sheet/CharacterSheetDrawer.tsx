@@ -452,7 +452,7 @@ export function CharacterSheetDrawer() {
         className="flex-1 cursor-default"
       />
 
-      <div className="flex h-full w-full max-w-3xl flex-col border-l border-slate-800 bg-[#080c16] text-slate-100 shadow-2xl">
+      <div className="flex h-full w-full max-w-3xl flex-col border-l border-bronze bg-panel text-slate-100 shadow-2xl">
         {/* Topo Fixo: Seletor de Personagem + Importar/Exportar + Modo d20 */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/90 px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">

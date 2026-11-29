@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -9,20 +9,22 @@ import {
   Copy,
   Crown,
   Database,
+  MessageSquare,
+  Settings2,
   Shield,
-  ShieldAlert,
-  Swords,
-  Users,
   WifiOff,
 } from "lucide-react";
 import { ChatRollerPanel } from "@/components/chat";
 import {
   GmScreenDrawer,
   HandoutModal,
+  InitiativeRibbon,
+  InitiativeTracker,
   PlayerActionBar,
 } from "@/components/combat";
 import { CharacterSheetDrawer } from "@/components/sheet";
 import { TacticalMapStage } from "@/components/vtt/TacticalMapStage";
+import { TargetCard } from "@/components/vtt/TargetCard";
 import { UnitToggle } from "@/components/vtt/UnitToggle";
 import { cn } from "@/lib/utils";
 import {
@@ -32,6 +34,17 @@ import {
   useRoomStore,
   useSceneStore,
 } from "@/store";
+
+function initialsOf(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) {
+    return "?";
+  }
+  if (parts.length === 1) {
+    return parts[0]!.slice(0, 2).toUpperCase();
+  }
+  return `${parts[0]![0] ?? ""}${parts[parts.length - 1]![0] ?? ""}`.toUpperCase();
+}
 
 export function CampaignRoomView({ campaignId }: { campaignId: string }) {
   const campaign = useRoomStore((state) => state.campaign);
@@ -48,14 +61,19 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
   );
   const openSheet = useCharacterStore((state) => state.openSheet);
   const initCampaignScenes = useSceneStore((state) => state.initCampaignScenes);
+  const scenes = useSceneStore((state) => state.scenes);
+  const activeSceneId = useSceneStore((state) => state.activeSceneId);
   const initCampaignCombat = useCombatStore(
     (state) => state.initCampaignCombat,
   );
+  const encounter = useCombatStore((state) => state.encounter);
   const openGmScreen = useCombatStore((state) => state.openGmScreen);
 
   const [copiedCode, setCopiedCode] = useState(false);
-  const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(true);
+  const settingsRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     void usePreferencesStore.persist.rehydrate();
@@ -72,6 +90,23 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
     joinRoom,
   ]);
 
+  // Fecha o menu da sessão ao clicar fora
+  useEffect(() => {
+    if (!settingsOpen) {
+      return;
+    }
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        settingsRef.current &&
+        !settingsRef.current.contains(e.target as Node)
+      ) {
+        setSettingsOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [settingsOpen]);
+
   const handleCopyInvite = async () => {
     const codeToCopy = campaign?.inviteCode ?? campaignId;
     try {
@@ -83,182 +118,190 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
     }
   };
 
+  const activeScene =
+    scenes.find((s) => s.id === activeSceneId) ?? scenes[0] ?? null;
+  const isGm = self?.role === "gm";
+
+  // Deslocamento dos painéis direitos conforme o chat está aberto
+  const rightInset = chatOpen ? "lg:right-[372px]" : "lg:right-4";
+
   return (
-    <div className="flex min-h-screen flex-col bg-[#070a12] text-slate-100 lg:h-screen lg:overflow-hidden">
-      {/* Barra Superior da Sala */}
-      <header className="z-20 shrink-0 border-b border-slate-800/90 bg-[#070a12]/95 px-3 py-2.5 backdrop-blur-md sm:px-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Esquerda: Voltar + Nome da Campanha + Convite + Fichas + Escudo do Mestre */}
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              href="/"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-700 hover:text-slate-100"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              Lobby
-            </Link>
+    <div className="relative h-screen w-full overflow-hidden bg-ink text-slate-100">
+      {/* PALCO: mapa tático em tela cheia, trilho de ferramentas e popovers */}
+      <TacticalMapStage />
 
-            <div className="flex items-center gap-2">
-              <Swords className="h-4 w-4 text-amber-400" aria-hidden="true" />
-              <h1 className="text-sm font-bold tracking-tight text-slate-100 sm:text-base">
-                {campaign?.name ?? campaignId}
-              </h1>
-            </div>
-
+      {/* TOPO ESQUERDO: placa da campanha */}
+      <header className="frame absolute top-4 left-4 z-30 flex max-w-[min(360px,calc(100vw-32px))] items-center gap-2 py-1.5 pr-3 pl-1.5">
+        <Link
+          href="/"
+          aria-label="Voltar ao lobby"
+          title="Voltar ao lobby"
+          className="tool-btn h-9 w-9 shrink-0"
+        >
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+        </Link>
+        <div className="min-w-0">
+          <h1 className="truncate font-display text-[15px] font-bold text-slate-100">
+            {campaign?.name ?? campaignId}
+          </h1>
+          <div className="flex items-center gap-1.5 text-xs text-slate-400">
+            <span className="truncate">{activeScene?.name ?? "Sem cena"}</span>
+            {encounter.active && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="shrink-0">Rodada {encounter.round}</span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
             <button
               type="button"
               onClick={handleCopyInvite}
-              title="Copiar código de convite da campanha"
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1 font-mono text-xs text-amber-300 transition-colors hover:border-amber-500/40"
+              title="Copiar código de convite"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-bold tracking-[0.08em] text-amber-400 hover:text-amber-200"
             >
-              <span>{campaign?.inviteCode ?? "---"}</span>
+              {campaign?.inviteCode ?? "---"}
               {copiedCode ? (
-                <Check
-                  className="h-3.5 w-3.5 text-emerald-400"
-                  aria-hidden="true"
-                />
+                <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
               ) : (
-                <Copy
-                  className="h-3.5 w-3.5 text-slate-400"
-                  aria-hidden="true"
-                />
+                <Copy className="h-3 w-3 opacity-70" aria-hidden="true" />
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => openSheet()}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/25"
-            >
-              <BookUser className="h-3.5 w-3.5" aria-hidden="true" />
-              Fichas (5.5e)
-            </button>
-
-            {self?.role === "gm" && (
-              <button
-                type="button"
-                onClick={openGmScreen}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-purple-500/40 bg-purple-500/15 px-2.5 py-1 text-xs font-semibold text-purple-200 transition-colors hover:bg-purple-500/25"
-              >
-                <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                Escudo do Mestre
-              </button>
-            )}
-
-            {runtimeMode === "supabase" ? (
-              <span className="hidden items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] text-emerald-300 xl:inline-flex">
-                <Database className="h-3 w-3" aria-hidden="true" />
-                Supabase ({connectionState})
+              <span className="sr-only">
+                {copiedCode ? "Código copiado" : "Copiar código de convite"}
               </span>
-            ) : (
-              <span className="hidden items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-[11px] text-sky-300 xl:inline-flex">
-                <WifiOff className="h-3 w-3" aria-hidden="true" />
-                Demo Multi-Abas
-              </span>
-            )}
+            </button>
           </div>
+        </div>
+      </header>
 
-          {/* Centro/Direita: Presença Online + Perfil por Aba + Escala */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div
-              aria-label="Participantes online na sala"
-              className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1"
-            >
-              <Users
-                className="h-3.5 w-3.5 text-emerald-400"
-                aria-hidden="true"
-              />
-              {participants.map((member) => {
-                const isMe = member.memberId === self?.memberId;
-                return (
-                  <span
-                    key={member.memberId}
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium",
-                      isMe
-                        ? "border-slate-600 bg-slate-800 text-slate-100"
-                        : "border-slate-800 bg-slate-950/80 text-slate-300",
-                    )}
-                    title={`${member.displayName} (${member.role === "gm" ? "Mestre" : "Jogador"})${isMe ? " — Esta aba" : ""}`}
-                  >
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{ backgroundColor: member.color }}
-                    />
-                    {member.role === "gm" && (
-                      <Crown
-                        className="h-3 w-3 text-amber-400"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="max-w-[96px] truncate">
-                      {member.displayName}
-                    </span>
-                    {isMe && (
-                      <span className="text-[9px] text-slate-400">(você)</span>
-                    )}
-                  </span>
-                );
-              })}
-            </div>
+      {/* TOPO CENTRO: ordem de iniciativa em medalhões */}
+      <InitiativeRibbon />
 
-            {self &&
-              (editingName ? (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    setSelfDisplayName(draftName);
-                    setEditingName(false);
-                  }}
-                  className="inline-flex items-center gap-1"
-                >
-                  <input
-                    type="text"
-                    value={draftName}
-                    onChange={(e) => setDraftName(e.target.value)}
-                    onBlur={() => {
-                      if (draftName.trim()) {
-                        setSelfDisplayName(draftName);
-                      }
-                      setEditingName(false);
-                    }}
-                    autoFocus
-                    maxLength={24}
-                    className="w-28 rounded-md border border-amber-400 bg-slate-950 px-2 py-1 text-xs text-slate-100 focus:outline-none"
+      {/* TOPO DIREITO: presença, fichas, escudo e ajustes da sessão */}
+      <div
+        ref={settingsRef}
+        className="frame absolute top-4 right-4 z-30 flex items-center gap-1 p-1.5"
+      >
+        <ul
+          aria-label="Participantes online na sala"
+          className="flex items-center px-1.5"
+        >
+          {participants.slice(0, 6).map((member, idx) => {
+            const isMe = member.memberId === self?.memberId;
+            return (
+              <li
+                key={member.memberId}
+                title={`${member.displayName} (${member.role === "gm" ? "Mestre" : "Jogador"})${isMe ? " — você" : ""}`}
+                className={cn(
+                  "relative flex h-7 w-7 items-center justify-center rounded-full border-2 font-display text-[10px] font-bold text-slate-50",
+                  idx > 0 && "-ml-1.5",
+                  isMe ? "border-amber-400" : "border-emerald-500",
+                )}
+                style={{ backgroundColor: member.color }}
+              >
+                {initialsOf(member.displayName)}
+                {member.role === "gm" && (
+                  <Crown
+                    className="absolute -top-2 left-1/2 h-3 w-3 -translate-x-1/2 text-amber-400"
+                    aria-hidden="true"
                   />
-                </form>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDraftName(self.displayName);
-                    setEditingName(true);
-                  }}
-                  title="Clique para renomear o apelido desta aba"
-                  className="cursor-pointer rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-xs text-slate-300 hover:border-slate-700 hover:text-slate-100"
-                >
-                  Nome: <strong>{self.displayName}</strong>
-                </button>
-              ))}
+                )}
+              </li>
+            );
+          })}
+          {participants.length > 6 && (
+            <li className="-ml-1.5 flex h-7 w-7 items-center justify-center rounded-full border-2 border-slate-700 bg-slate-900 text-[10px] font-bold text-slate-300">
+              +{participants.length - 6}
+            </li>
+          )}
+        </ul>
 
-            {self && (
+        <button
+          type="button"
+          onClick={() => openSheet()}
+          title="Fichas dos personagens"
+          aria-label="Abrir fichas dos personagens"
+          className="tool-btn h-10 w-10"
+        >
+          <BookUser className="h-[18px] w-[18px]" aria-hidden="true" />
+        </button>
+
+        {isGm && (
+          <button
+            type="button"
+            onClick={openGmScreen}
+            className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-md border border-bronze px-3 text-[13px] font-bold text-amber-400 transition-colors hover:border-gold hover:bg-[#2a231c] hover:text-amber-200"
+          >
+            <Crown className="h-4 w-4" aria-hidden="true" />
+            <span className="hidden xl:inline">Escudo do Mestre</span>
+            <span className="xl:hidden">Escudo</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => {
+            setDraftName(self?.displayName ?? "");
+            setSettingsOpen((prev) => !prev);
+          }}
+          aria-expanded={settingsOpen}
+          aria-label="Ajustes da sessão"
+          title="Ajustes da sessão"
+          className="tool-btn h-10 w-10"
+        >
+          <Settings2 className="h-[18px] w-[18px]" aria-hidden="true" />
+        </button>
+
+        {settingsOpen && self && (
+          <div className="frame absolute top-full right-0 mt-2 w-72 space-y-4 p-4 text-sm">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (draftName.trim()) {
+                  setSelfDisplayName(draftName);
+                }
+              }}
+              className="space-y-1.5"
+            >
+              <label htmlFor="session-name" className="label-caps block">
+                Seu nome na mesa
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  id="session-name"
+                  type="text"
+                  value={draftName}
+                  onChange={(e) => setDraftName(e.target.value)}
+                  maxLength={24}
+                  className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-amber-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="cursor-pointer rounded border border-slate-700 bg-slate-900 px-3 font-semibold text-slate-200 hover:border-amber-500"
+                >
+                  Salvar
+                </button>
+              </div>
+            </form>
+
+            <div className="space-y-1.5">
+              <span className="label-caps block">Perfil desta aba</span>
               <div
                 role="group"
                 aria-label="Alternar perfil desta aba"
-                className="inline-flex rounded-lg border border-slate-800 bg-slate-900/90 p-1"
+                className="grid grid-cols-2 gap-1 rounded border border-slate-800 bg-slate-950 p-1"
               >
                 <button
                   type="button"
                   onClick={() => setSelfRole("gm")}
                   aria-pressed={self.role === "gm"}
                   className={cn(
-                    "inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors",
+                    "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded py-1.5 text-xs font-bold transition-colors",
                     self.role === "gm"
-                      ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/50"
+                      ? "bg-amber-900 text-amber-200 ring-1 ring-amber-500"
                       : "text-slate-400 hover:text-slate-200",
                   )}
                 >
-                  <Crown className="h-3 w-3" aria-hidden="true" />
+                  <Crown className="h-3.5 w-3.5" aria-hidden="true" />
                   Mestre
                 </button>
                 <button
@@ -266,37 +309,82 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
                   onClick={() => setSelfRole("player")}
                   aria-pressed={self.role === "player"}
                   className={cn(
-                    "inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors",
+                    "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded py-1.5 text-xs font-bold transition-colors",
                     self.role === "player"
-                      ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/50"
+                      ? "bg-emerald-900 text-emerald-200 ring-1 ring-emerald-500"
                       : "text-slate-400 hover:text-slate-200",
                   )}
                 >
-                  <Shield className="h-3 w-3" aria-hidden="true" />
+                  <Shield className="h-3.5 w-3.5" aria-hidden="true" />
                   Jogador
                 </button>
               </div>
-            )}
+            </div>
 
-            <UnitToggle />
+            <div className="space-y-1.5">
+              <span className="label-caps block">Unidade de distância</span>
+              <UnitToggle />
+            </div>
+
+            <p className="flex items-center gap-1.5 border-t border-slate-800 pt-3 text-xs text-slate-400">
+              {runtimeMode === "supabase" ? (
+                <>
+                  <Database
+                    className="h-3.5 w-3.5 text-emerald-400"
+                    aria-hidden="true"
+                  />
+                  Sincronizado via Supabase ({connectionState})
+                </>
+              ) : (
+                <>
+                  <WifiOff
+                    className="h-3.5 w-3.5 text-sky-400"
+                    aria-hidden="true"
+                  />
+                  Modo demo local (multi-abas)
+                </>
+              )}
+            </p>
           </div>
+        )}
+      </div>
+
+      {/* COLUNA DIREITA (antes do chat): cartão do alvo e gerenciador de iniciativa */}
+      <div
+        className={cn(
+          "pointer-events-none absolute top-[84px] right-4 bottom-[200px] z-20 flex w-[300px] flex-col items-end gap-2",
+          rightInset,
+        )}
+      >
+        <TargetCard />
+        <InitiativeTracker />
+      </div>
+
+      {/* DIREITA: registro, chat e dados */}
+      {chatOpen ? (
+        <div className="absolute top-[84px] right-4 bottom-4 z-20 w-[340px] max-w-[calc(100vw-32px)]">
+          <ChatRollerPanel onCollapse={() => setChatOpen(false)} />
         </div>
-      </header>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setChatOpen(true)}
+          aria-label="Abrir registro e chat"
+          title="Abrir registro e chat"
+          className="frame absolute top-[84px] right-4 z-20 flex h-11 w-11 cursor-pointer items-center justify-center text-slate-300 hover:text-amber-200"
+        >
+          <MessageSquare className="h-5 w-5" aria-hidden="true" />
+        </button>
+      )}
 
-      {/* Corpo Principal da Sala: Palco Tático Konva (com Turn Order flutuante) + Action Bar + Chat */}
-      <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-3 lg:flex-row">
-        <main className="flex min-h-[560px] min-w-0 flex-1 flex-col gap-2">
-          {/* Palco Tático 2D Completo (5 Camadas Konva Client-Only + Turn Order Flutuante) */}
-          <TacticalMapStage />
-
-          {/* Action Bar Viva conectada ao Personagem Ativo */}
-          <PlayerActionBar />
-        </main>
-
-        {/* Coluna Direita: Painel de Chat & Rolador Contextual */}
-        <div className="h-[540px] w-full shrink-0 lg:h-full lg:w-[385px] xl:w-[415px]">
-          <ChatRollerPanel />
-        </div>
+      {/* RODAPÉ: barra do personagem (estilo BG3) */}
+      <div
+        className={cn(
+          "pointer-events-none absolute right-4 bottom-4 left-4 z-20 flex justify-center lg:left-[84px]",
+          rightInset,
+        )}
+      >
+        <PlayerActionBar />
       </div>
 
       {/* Drawers e Modais Sincronizados */}

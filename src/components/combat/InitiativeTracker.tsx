@@ -21,8 +21,14 @@ import {
 import {
   CONDITIONS_55E,
   CONDITION_KEYS,
+  describeHealth,
   projectEncounterForViewer,
 } from "@/engine";
+import {
+  dispositionFrameColor,
+  initialsOf,
+  temperColor,
+} from "@/lib/ui/color";
 import { cn } from "@/lib/utils";
 import {
   useCharacterStore,
@@ -137,19 +143,19 @@ export function InitiativeTracker() {
 
   return (
     <aside
-      aria-label="Contador de Iniciativa (Turn Order)"
-      className="pointer-events-auto absolute top-3 left-3 z-20 flex max-h-[calc(100%-24px)] w-72 flex-col overflow-hidden rounded-xl border border-slate-700/90 bg-slate-950/92 shadow-2xl backdrop-blur-md sm:w-80"
+      aria-label="Gerenciar iniciativa"
+      className="frame pointer-events-auto flex min-h-0 w-full flex-col overflow-hidden"
     >
       {/* Cabeçalho estilo Turn Order (Roll20) */}
-      <div className="flex items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-900/80 px-3 py-2">
+      <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-3 py-2">
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => setCollapsed((prev) => !prev)}
-            className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-100 hover:text-amber-300"
+            className="inline-flex cursor-pointer items-center gap-1.5 font-display text-sm font-bold text-slate-100 hover:text-amber-300"
           >
             <Swords className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-            <span>Turn Order</span>
+            <span>Iniciativa</span>
             {collapsed ? (
               <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
             ) : (
@@ -169,7 +175,7 @@ export function InitiativeTracker() {
         <button
           type="button"
           onClick={closeTurnOrder}
-          title="Recolher janela de Iniciativa (reabra pelo botão Iniciativa na barra)"
+          title="Fechar gerenciador de iniciativa"
           aria-label="Recolher Contador de Iniciativa"
           className="cursor-pointer rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
         >
@@ -194,8 +200,8 @@ export function InitiativeTracker() {
 
             {!isGm && !projected.active && (
               <p className="text-[11px] text-slate-400">
-                Clique em <strong className="text-amber-300">Iniciativa</strong>{" "}
-                na Action Bar ou Ficha para entrar automaticamente na ordem!
+                Role <strong className="text-amber-300">Iniciativa</strong> na sua
+                barra ou na ficha para entrar na ordem.
               </p>
             )}
 
@@ -306,7 +312,7 @@ export function InitiativeTracker() {
                     className={cn(
                       "cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs transition-all",
                       isTurn
-                        ? "border-l-4 border-amber-400 bg-amber-500/15 shadow-[0_0_14px_rgba(251,191,36,0.18)]"
+                        ? "border-amber-500 bg-amber-950 shadow-[0_0_14px_rgba(226,192,122,0.2)]"
                         : "border-slate-800 bg-slate-900/85 hover:border-slate-700",
                       combatant.hiddenFromPlayers && "border-dashed opacity-75",
                     )}
@@ -328,10 +334,15 @@ export function InitiativeTracker() {
                         )}
 
                         <span
-                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-slate-950 font-mono text-[10px] font-extrabold text-slate-950"
-                          style={{ backgroundColor: portraitColor }}
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 font-display text-[10px] font-bold text-slate-50"
+                          style={{
+                            backgroundColor: temperColor(portraitColor),
+                            borderColor: dispositionFrameColor(
+                              combatant.disposition,
+                            ),
+                          }}
                         >
-                          {combatant.name.slice(0, 2).toUpperCase()}
+                          {initialsOf(combatant.name)}
                         </span>
 
                         <div className="min-w-0 flex-1">
@@ -355,9 +366,15 @@ export function InitiativeTracker() {
                           <div className="mt-0.5 flex items-center gap-2">
                             <span className="inline-flex items-center gap-1 font-mono text-[10px] text-slate-300">
                               <Heart className="h-2.5 w-2.5 text-emerald-400" />
-                              {hpCurrent}/{hpMax}
-                              {hpTemp > 0 && (
-                                <span className="text-sky-300">+{hpTemp}</span>
+                              {isGm || combatant.disposition !== "hostile" ? (
+                                <>
+                                  {hpCurrent}/{hpMax}
+                                  {hpTemp > 0 && (
+                                    <span className="text-sky-300">+{hpTemp}</span>
+                                  )}
+                                </>
+                              ) : (
+                                describeHealth(hpCurrent, hpMax).labelPtBr
                               )}
                             </span>
 
@@ -427,7 +444,7 @@ export function InitiativeTracker() {
                             }
                           }}
                           title="Valor de Iniciativa (edite manualmente para reordenar)"
-                          className="w-12 rounded-md border border-slate-700 bg-slate-950 px-1 py-1 text-center font-mono text-base font-extrabold text-amber-300 focus:border-amber-400 focus:outline-none disabled:opacity-80"
+                          className="w-12 rounded-md border border-slate-700 bg-slate-950 px-1 py-1 text-center font-display text-base font-bold text-amber-300 focus:border-amber-400 focus:outline-none disabled:opacity-80"
                         />
                       </div>
                     </div>

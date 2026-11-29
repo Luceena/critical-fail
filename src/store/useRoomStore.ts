@@ -50,6 +50,8 @@ export interface SendRollOptions {
   weaponMastery?: WeaponMastery;
   damageFormula?: string;
   isCriticalDamageRoll?: boolean;
+  /** Marca a rolagem como dano para habilitar "Aplicar no alvo" no cartão. */
+  isDamageRoll?: boolean;
   d20Test?: RollLogPayload["d20Test"];
   precomputedRoll?: RollResult;
 }
@@ -535,6 +537,9 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     if (options.isCriticalDamageRoll) {
       payload.isCriticalDamageRoll = true;
     }
+    if (options.isDamageRoll) {
+      payload.isDamageRoll = true;
+    }
     if (options.d20Test !== undefined) {
       payload.d20Test = options.d20Test;
     }
@@ -573,6 +578,7 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       visibility,
       flavor,
       isCriticalDamageRoll: critical,
+      isDamageRoll: true,
     });
   },
 

@@ -292,6 +292,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       expression: test.roll.expression,
       visibility: "public",
       authorOverrideName: char.sheet.name,
+      characterId: char.id,
       flavor: `Teste de ${meta.name} (${meta.abbr})`,
       precomputedRoll: test.roll,
       d20Test: {
@@ -328,6 +329,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       expression: test.roll.expression,
       visibility: "public",
       authorOverrideName: char.sheet.name,
+      characterId: char.id,
       flavor: customLabel ?? `Salvaguarda de ${meta.name} (${meta.abbr})`,
       precomputedRoll: test.roll,
       d20Test: {
@@ -372,6 +374,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       expression: test.roll.expression,
       visibility: "public",
       authorOverrideName: char.sheet.name,
+      characterId: char.id,
       flavor: label,
       precomputedRoll: test.roll,
       d20Test: {
@@ -424,6 +427,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       expression: test.roll.expression,
       visibility,
       authorOverrideName: char.sheet.name,
+      characterId: char.id,
       flavor: `Perícia · ${meta.name}`,
       precomputedRoll: test.roll,
       d20Test: {
@@ -475,6 +479,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       expression: test.roll.expression,
       visibility: "public",
       authorOverrideName: char.sheet.name,
+      characterId: char.id,
       flavor: "Iniciativa",
       precomputedRoll: test.roll,
       d20Test: {
@@ -518,6 +523,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       expression: test.roll.expression,
       visibility: "public",
       authorOverrideName: char.sheet.name,
+      characterId: char.id,
       flavor: `${weapon.name} · Ataque`,
       weaponMastery: weapon.weaponMastery,
       damageFormula: stats.resolvedDamageFormula,
@@ -658,6 +664,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
         expression: test.roll.expression,
         visibility: "public",
         authorOverrideName: char.sheet.name,
+      characterId: char.id,
         flavor: `${spell.name} · Ataque Mágico`,
         damageFormula: spell.damageFormula,
         precomputedRoll: test.roll,
@@ -681,6 +688,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
         expression: spell.damageFormula,
         visibility: "public",
         authorOverrideName: char.sheet.name,
+      characterId: char.id,
         flavor: `${spell.name}${saveInfo}`,
       });
       return;
@@ -728,6 +736,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       expression: potionRoll.expression,
       visibility: "public",
       authorOverrideName: char.sheet.name,
+      characterId: char.id,
       flavor: "Poção de Cura (Ação Bônus · Regra 2024)",
       precomputedRoll: potionRoll,
     });
@@ -929,6 +938,14 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
 
 // Registra hooks de sincronização em tempo real entre abas / Supabase
 registerRoomCharacterSyncHooks({
+  onInspirationConsumed: (characterId) => {
+    // Reflete localmente o que o servidor já gravou (sem regravar) e avisa os pares.
+    useCharacterStore.getState().updateCharacterSheet(
+      characterId,
+      (prev) => ({ ...prev, heroicInspiration: false }),
+      { trusted: true, skipRemote: true },
+    );
+  },
   onRemoteCharacterUpsert: (incoming) => {
     useCharacterStore.setState((state) => {
       if (state.campaignId !== incoming.campaignId) {

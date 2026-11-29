@@ -5,10 +5,12 @@
 --   1. Templates presos a tokens ocultos vão para scene_gm_layers.hidden_templates.
 --   2. Jogador só lê a cena ativa (campaigns.active_scene_id); Mestre lê todas.
 --   3. roll_logs: update direto só para gm; reroll com Heroic Inspiration via RPC
---      reroll_die_with_inspiration (o dado é rolado no servidor).
+--      reroll_die_with_inspiration (o dado é rolado no servidor, uma vez por
+--      rolagem para jogadores, consumindo a Inspiration do personagem).
 --   4. player_scene_op/place_template: id do template gerado no servidor.
 --   5. upsert_own_initiative: jogador não escolhe o token (só o do próprio personagem).
---   6. Storage vtt-media: upload/atualização só para usuários autenticados.
+--   6. Storage vtt-media: upload só para usuários autenticados; sem update
+--      (o app só faz upload com upsert: false — ninguém sobrescreve objetos).
 -- Não apaga dados.
 -- ============================================================================
 
@@ -769,6 +771,13 @@ $$;
 
 -- Heroic Inspiration: rerrola UM dado no servidor. Só o autor da rolagem (ou o gm).
 -- Rolagem cega: só o gm (o autor não pode ver o resultado).
+-- Jogador: uma vez por rolagem (recusa se já houver heroicInspirationUsedBy).
+-- Se a rolagem é de um personagem do autor, exige sheet_data.heroicInspiration
+-- = true e a consome (grava false) na mesma transação. Personagem da rolagem:
+--   1) payload.characterId, se pertence ao autor;
+--   2) senão, personagem do autor com o nome exibido na rolagem (author_name);
+--   3) senão, o único personagem do autor, se houver exatamente um.
+-- Retorno: { log, consumedCharacterId }.
 create or replace function public.reroll_die_with_inspiration(
   p_log_id text,
   p_group_index integer,
@@ -792,6 +801,8 @@ declare
   v_total integer;
   v_target integer;
   v_succeeded boolean;
+  v_character_id text;
+  v_has_inspiration boolean;
 begin
   select * into v_log from public.roll_logs where id = p_log_id for update;
   if not found then
@@ -803,6 +814,49 @@ begin
      or not (v_is_gm or v_log.author_member_id = v_member)
      or (v_log.visibility = 'blind' and not v_is_gm) then
     raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if not v_is_gm and v_log.payload->>'heroicInspirationUsedBy' is not null then
+    raise exception 'inspiration_already_used' using errcode = '42501';
+  end if;
+
+  -- Personagem do autor ligado à rolagem (se houver)
+  if v_log.author_member_id is not null then
+    select c.id into v_character_id
+    from public.characters c
+    where c.id = v_log.payload->>'characterId'
+      and c.campaign_id = v_log.campaign_id
+      and c.owner_member_id = v_log.author_member_id;
+    if v_character_id is null then
+      select c.id into v_character_id
+      from public.characters c
+      where c.campaign_id = v_log.campaign_id
+        and c.owner_member_id = v_log.author_member_id
+        and (c.name = v_log.author_name or c.sheet_data->>'name' = v_log.author_name)
+      order by c.id
+      limit 1;
+    end if;
+    if v_character_id is null then
+      select min(c.id) into v_character_id
+      from public.characters c
+      where c.campaign_id = v_log.campaign_id
+        and c.owner_member_id = v_log.author_member_id
+      having count(*) = 1;
+    end if;
+  end if;
+
+  if v_character_id is not null then
+    select coalesce((c.sheet_data->>'heroicInspiration')::boolean, false)
+      into v_has_inspiration
+    from public.characters c
+    where c.id = v_character_id
+    for update;
+    if not v_has_inspiration then
+      raise exception 'no_heroic_inspiration' using errcode = '42501';
+    end if;
+    update public.characters
+      set sheet_data = jsonb_set(sheet_data, '{heroicInspiration}', 'false'::jsonb),
+          updated_at = now()
+    where id = v_character_id;
   end if;
 
   v_result := v_log.payload->'rollResult';
@@ -861,7 +915,10 @@ begin
   where id = p_log_id
   returning * into v_log;
 
-  return to_jsonb(v_log);
+  return jsonb_build_object(
+    'log', to_jsonb(v_log),
+    'consumedCharacterId', v_character_id
+  );
 end;
 $$;
 
@@ -884,7 +941,7 @@ grant execute on function public.player_scene_op(text, jsonb) to authenticated;
 grant execute on function public.upsert_own_initiative(text, text, integer, integer, text, text) to authenticated;
 
 -- ============================================================================
--- 6. Storage vtt-media: upload e atualização só para usuários autenticados
+-- 6. Storage vtt-media: upload só para usuários autenticados; sem update
 -- ============================================================================
 drop policy if exists "vtt_media_anon_insert" on storage.objects;
 drop policy if exists "vtt_media_authenticated_insert" on storage.objects;
@@ -893,10 +950,6 @@ create policy "vtt_media_authenticated_insert"
   to authenticated
   with check (bucket_id = 'vtt-media');
 
+-- Sem policy de update: nenhum papel sobrescreve objetos do bucket.
 drop policy if exists "vtt_media_anon_update" on storage.objects;
 drop policy if exists "vtt_media_authenticated_update" on storage.objects;
-create policy "vtt_media_authenticated_update"
-  on storage.objects for update
-  to authenticated
-  using (bucket_id = 'vtt-media')
-  with check (bucket_id = 'vtt-media');

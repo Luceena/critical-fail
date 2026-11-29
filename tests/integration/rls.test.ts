@@ -1021,9 +1021,15 @@ describe("revisão do PR #3", () => {
 
   describe("3. roll_logs: sem update direto do autor; reroll no servidor", () => {
     const ownLogId = crypto.randomUUID();
+    const ownLogNoInspirationId = crypto.randomUUID();
     const gmLogId = crypto.randomUUID();
     const ownBlindId = crypto.randomUUID();
     const originalRoll = rollDice("1d20 + 4");
+
+    interface RerollResult {
+      log: LogRow;
+      consumedCharacterId: string | null;
+    }
 
     async function readLog(id: string): Promise<LogRow> {
       const rows = expectOk(
@@ -1035,39 +1041,73 @@ describe("revisão do PR #3", () => {
       return rows[0]!;
     }
 
+    async function playerHasInspiration(): Promise<boolean> {
+      const rows = expectOk(
+        await gm
+          .from("characters")
+          .select("sheet_data")
+          .eq("id", PLAYER_CHAR_ID),
+      ) as Array<{ sheet_data: { heroicInspiration?: boolean } }>;
+      return Boolean(rows[0]?.sheet_data.heroicInspiration);
+    }
+
+    /** O jogador marca/desmarca a Heroic Inspiration na própria ficha. */
+    async function setPlayerInspiration(value: boolean): Promise<void> {
+      const rows = expectOk(
+        await player
+          .from("characters")
+          .select("sheet_data")
+          .eq("id", PLAYER_CHAR_ID),
+      ) as Array<{ sheet_data: Record<string, unknown> }>;
+      expectOk(
+        await player
+          .from("characters")
+          .update({
+            sheet_data: { ...rows[0]!.sheet_data, heroicInspiration: value },
+          })
+          .eq("id", PLAYER_CHAR_ID),
+      );
+    }
+
+    function reroll(client: SupabaseClient, logId: string, groupIndex = 0) {
+      return client.rpc("reroll_die_with_inspiration", {
+        p_log_id: logId,
+        p_group_index: groupIndex,
+        p_die_index: 0,
+      });
+    }
+
     beforeAll(async () => {
       const base = {
         campaign_id: campaign.id,
         kind: "roll",
         payload: {
           text: "Ataque",
+          characterId: PLAYER_CHAR_ID,
           rollResult: originalRoll,
           d20Test: { kind: "attack", rollMode: "normal", target: 15 },
         },
       };
-      expectOk(
-        await player.from("roll_logs").insert({
-          ...base,
-          id: ownLogId,
-          author_member_id: playerMember.id,
-          author_name: "Lyra",
-          author_role: "player",
-          visibility: "public",
-        }),
-      );
-      expectOk(
-        await player.from("roll_logs").insert({
-          ...base,
-          id: ownBlindId,
-          author_member_id: playerMember.id,
-          author_name: "Lyra",
-          author_role: "player",
-          visibility: "blind",
-        }),
-      );
+      const asPlayer = {
+        author_member_id: playerMember.id,
+        author_name: "Lyra",
+        author_role: "player",
+      };
+      for (const [id, visibility] of [
+        [ownLogId, "public"],
+        [ownLogNoInspirationId, "public"],
+        [ownBlindId, "blind"],
+      ] as const) {
+        expectOk(
+          await player
+            .from("roll_logs")
+            .insert({ ...base, ...asPlayer, id, visibility }),
+        );
+      }
       expectOk(
         await gm.from("roll_logs").insert({
           ...base,
+          payload: { text: "Garra", rollResult: originalRoll },
           id: gmLogId,
           author_member_id: gmMember.id,
           author_name: "Mestre",
@@ -1075,35 +1115,29 @@ describe("revisão do PR #3", () => {
           visibility: "public",
         }),
       );
+      await setPlayerInspiration(true);
     });
 
     it("player não altera o total da própria rolagem via update", async () => {
-      const forged = {
-        ...originalRoll,
-        total: 99,
-        isCriticalSuccess: true,
-      };
+      const forged = { ...originalRoll, total: 99, isCriticalSuccess: true };
       const res = await player
         .from("roll_logs")
         .update({ payload: { text: "Ataque", rollResult: forged } })
         .eq("id", ownLogId)
         .select("id");
-      // A RLS filtra a linha: nada é atualizado (sem erro ou com 0 linhas)
+      // A RLS filtra a linha: nada é atualizado
       expect(res.data ?? []).toEqual([]);
       const stored = await readLog(ownLogId);
-      expect(
-        (stored.payload.rollResult as { total: number }).total,
-      ).toBe(originalRoll.total);
+      expect((stored.payload.rollResult as { total: number }).total).toBe(
+        originalRoll.total,
+      );
     });
 
-    it("player rerrola UM dado da própria rolagem pela RPC (resultado igual ao motor TS)", async () => {
-      const updated = expectOk(
-        await player.rpc("reroll_die_with_inspiration", {
-          p_log_id: ownLogId,
-          p_group_index: 0,
-          p_die_index: 0,
-        }),
-      ) as LogRow;
+    it("player rerrola UM dado (resultado igual ao motor TS) e consome a Inspiration", async () => {
+      expect(await playerHasInspiration()).toBe(true);
+      const { log: updated, consumedCharacterId } = expectOk(
+        await reroll(player, ownLogId),
+      ) as RerollResult;
       const result = updated.payload.rollResult as RollResult;
       const newDie = result.groups[0]!.rolls[0]!;
       expect(newDie.rerolledCount).toBe(1);
@@ -1128,48 +1162,64 @@ describe("revisão do PR #3", () => {
             ? false
             : expected.total >= 15,
       );
+
+      // Inspiration consumida na mesma transação
+      expect(consumedCharacterId).toBe(PLAYER_CHAR_ID);
+      expect(await playerHasInspiration()).toBe(false);
+    });
+
+    it("segunda chamada do jogador na mesma rolagem falha (mesmo com Inspiration)", async () => {
+      await setPlayerInspiration(true);
+      const err = expectError(await reroll(player, ownLogId));
+      expect(err.code).toBe("42501");
+      expect(err.message).toContain("inspiration_already_used");
+      // Nada foi consumido
+      expect(await playerHasInspiration()).toBe(true);
+    });
+
+    it("sem Heroic Inspiration o reroll falha e a rolagem não muda", async () => {
+      await setPlayerInspiration(false);
+      const err = expectError(await reroll(player, ownLogNoInspirationId));
+      expect(err.code).toBe("42501");
+      expect(err.message).toContain("no_heroic_inspiration");
+      const stored = await readLog(ownLogNoInspirationId);
+      expect(stored.payload.rollResult).toEqual(originalRoll);
+      expect(stored.payload.heroicInspirationUsedBy).toBeUndefined();
     });
 
     it("player não rerrola rolagem alheia nem a própria rolagem cega", async () => {
+      await setPlayerInspiration(true);
       for (const id of [gmLogId, ownBlindId]) {
-        const err = expectError(
-          await player.rpc("reroll_die_with_inspiration", {
-            p_log_id: id,
-            p_group_index: 0,
-            p_die_index: 0,
-          }),
-        );
+        const err = expectError(await reroll(player, id));
         expect(err.message).toContain("forbidden");
       }
+      expect(await playerHasInspiration()).toBe(true);
     });
 
-    it("gm pode atualizar log diretamente e rerrolar rolagem cega", async () => {
+    it("gm atualiza log diretamente e rerrola a rolagem cega do jogador (consumindo a Inspiration dele)", async () => {
       expectOk(
         await gm
           .from("roll_logs")
-          .update({ payload: { text: "editado pelo Mestre" } })
+          .update({
+            payload: { text: "editado pelo Mestre", rollResult: originalRoll },
+          })
           .eq("id", gmLogId),
       );
       expect((await readLog(gmLogId)).payload.text).toBe(
         "editado pelo Mestre",
       );
-      expectOk(
-        await gm.rpc("reroll_die_with_inspiration", {
-          p_log_id: ownBlindId,
-          p_group_index: 0,
-          p_die_index: 0,
-        }),
-      );
+
+      const { consumedCharacterId } = expectOk(
+        await reroll(gm, ownBlindId),
+      ) as RerollResult;
+      expect(consumedCharacterId).toBe(PLAYER_CHAR_ID);
+      expect(await playerHasInspiration()).toBe(false);
     });
 
-    it("índices inválidos são recusados", async () => {
-      const err = expectError(
-        await player.rpc("reroll_die_with_inspiration", {
-          p_log_id: ownLogId,
-          p_group_index: 5,
-          p_die_index: 0,
-        }),
-      );
+    it("gm pode rerrolar de novo a própria rolagem; índices inválidos são recusados", async () => {
+      expectOk(await reroll(gm, gmLogId));
+      expectOk(await reroll(gm, gmLogId));
+      const err = expectError(await reroll(gm, gmLogId, 5));
       expect(err.message).toContain("invalid_group");
     });
   });
@@ -1207,22 +1257,44 @@ describe("revisão do PR #3", () => {
     expect(ogro?.initiativeTotal).toBe(8);
   });
 
-  it("6. storage vtt-media: upload só com sessão", async () => {
-    const webp = new Blob([new Uint8Array([82, 73, 70, 70, 0, 0, 0, 0])], {
-      type: "image/webp",
-    });
+  it("6. storage vtt-media: upload só com sessão e ninguém sobrescreve", async () => {
+    const original = new Uint8Array([82, 73, 70, 70, 1, 1, 1, 1]);
+    const replacement = new Uint8Array([82, 73, 70, 70, 9, 9, 9, 9]);
+    const webp = (bytes: Uint8Array<ArrayBuffer>) =>
+      new Blob([bytes], { type: "image/webp" });
+
     const anonUpload = await anon.storage
       .from("vtt-media")
-      .upload(`tokens/${crypto.randomUUID()}.webp`, webp, {
+      .upload(`tokens/${crypto.randomUUID()}.webp`, webp(original), {
         contentType: "image/webp",
       });
     expect(anonUpload.error).not.toBeNull();
 
+    const path = `tokens/${crypto.randomUUID()}.webp`;
     const authUpload = await player.storage
       .from("vtt-media")
-      .upload(`tokens/${crypto.randomUUID()}.webp`, webp, {
-        contentType: "image/webp",
-      });
+      .upload(path, webp(original), { contentType: "image/webp" });
     expect(authUpload.error).toBeNull();
+
+    // Sobrescrever (upsert ou update) é negado, até para quem enviou
+    for (const client of [player, gm]) {
+      const upsert = await client.storage
+        .from("vtt-media")
+        .upload(path, webp(replacement), {
+          contentType: "image/webp",
+          upsert: true,
+        });
+      expect(upsert.error).not.toBeNull();
+      const update = await client.storage
+        .from("vtt-media")
+        .update(path, webp(replacement), { contentType: "image/webp" });
+      expect(update.error).not.toBeNull();
+    }
+
+    const downloaded = await gm.storage.from("vtt-media").download(path);
+    expect(downloaded.error).toBeNull();
+    expect(new Uint8Array(await downloaded.data!.arrayBuffer())).toEqual(
+      original,
+    );
   });
 });

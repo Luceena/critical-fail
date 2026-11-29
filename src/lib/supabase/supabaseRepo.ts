@@ -122,6 +122,8 @@ const ERROR_MESSAGES_PT_BR: Readonly<Record<string, string>> = {
   not_authenticated: "Sessão expirada. Recarregue a página.",
   forbidden: "Ação restrita ao Mestre.",
   log_not_found: "Rolagem não encontrada.",
+  inspiration_already_used: "Heroic Inspiration já foi usada nesta rolagem.",
+  no_heroic_inspiration: "Este personagem não tem Heroic Inspiration.",
   campaign_not_found: "Nenhuma campanha encontrada com este código de convite.",
   last_gm: "A mesa precisa de pelo menos um Mestre.",
   invalid_display_name: "Apelido inválido (1 a 28 caracteres).",
@@ -791,15 +793,32 @@ export async function insertRollLogToSupabase(
  * Heroic Inspiration: o servidor rerrola UM dado e grava a rolagem.
  * Só o autor (ou o Mestre) pode; rolagem cega, só o Mestre.
  */
+export interface RerollRemoteResult {
+  entry: RoomLogEntry;
+  /** Personagem cuja Heroic Inspiration foi consumida (ou `null`). */
+  consumedCharacterId: string | null;
+}
+
 export async function rerollDieWithInspirationRemote(
   logId: string,
   groupIndex: number,
   dieIndex: number,
-): Promise<RemoteResult<RoomLogEntry>> {
-  const result = await callRpc<RollLogDbRow>("reroll_die_with_inspiration", {
+): Promise<RemoteResult<RerollRemoteResult>> {
+  const result = await callRpc<{
+    log: RollLogDbRow;
+    consumedCharacterId: string | null;
+  }>("reroll_die_with_inspiration", {
     p_log_id: logId,
     p_group_index: groupIndex,
     p_die_index: dieIndex,
   });
-  return result.ok ? { ok: true, data: mapRollLogRow(result.data) } : result;
+  return result.ok
+    ? {
+        ok: true,
+        data: {
+          entry: mapRollLogRow(result.data.log),
+          consumedCharacterId: result.data.consumedCharacterId,
+        },
+      }
+    : result;
 }

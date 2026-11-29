@@ -371,6 +371,8 @@ export interface RollLogPayload {
   isCriticalDamageRoll?: boolean;
   /** Sinaliza que a rolagem é de dano (habilita aplicar o total em um token alvo). */
   isDamageRoll?: boolean;
+  /** Personagem que fez a rolagem (o servidor consome a Heroic Inspiration dele no reroll). */
+  characterId?: string;
   /** Nome de quem acionou Heroic Inspiration por último neste card. */
   heroicInspirationUsedBy?: string;
   /** Alerta automático de Salvaguarda de Concentração disparado ao sofrer dano concentrando. */

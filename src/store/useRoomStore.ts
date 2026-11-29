@@ -63,10 +63,14 @@ export interface SendRollOptions {
   isDamageRoll?: boolean;
   d20Test?: RollLogPayload["d20Test"];
   precomputedRoll?: RollResult;
+  /** Personagem que rola (liga a rolagem à ficha para Heroic Inspiration). */
+  characterId?: string;
 }
 
 export interface RoomCharacterSyncHooks {
   onRemoteCharacterUpsert: (character: CampaignCharacter) => void;
+  /** O servidor consumiu a Heroic Inspiration deste personagem (reroll). */
+  onInspirationConsumed?: (characterId: string) => void;
   onRemoteCharacterDelete: (characterId: string) => void;
   getCharactersSnapshot?: () => CampaignCharacter[];
   onApplyCharactersSnapshot?: (
@@ -802,6 +806,9 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     if (options.d20Test !== undefined) {
       payload.d20Test = options.d20Test;
     }
+    if (options.characterId !== undefined) {
+      payload.characterId = options.characterId;
+    }
 
     const entry: RoomLogEntry = {
       id: crypto.randomUUID(),
@@ -869,7 +876,10 @@ export const useRoomStore = create<RoomState>((set, get) => ({
             get().pushNotice(res.error);
             return;
           }
-          const serverEntry = res.data;
+          const { entry: serverEntry, consumedCharacterId } = res.data;
+          if (consumedCharacterId) {
+            characterSyncHooks?.onInspirationConsumed?.(consumedCharacterId);
+          }
           set((state) => {
             const nextLogs = state.logs.map((item) =>
               item.id === serverEntry.id ? serverEntry : item,

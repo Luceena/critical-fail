@@ -34,12 +34,18 @@ export interface AccountState {
   status: AccountStatus;
   email: string | null;
   userId: string | null;
+  /** Nome sugerido para os formulários de mesa (do cadastro). */
+  displayName: string | null;
   refresh: () => Promise<void>;
   /** Acompanha login/logout/renovação (inclusive em outras abas). */
   startListening: () => () => void;
   signIn: (email: string, password: string, captchaToken?: string) => Promise<AccountActionResult>;
   /** Numa sessão anônima, converte a própria sessão (mesmo user_id). */
-  createAccount: (email: string, password: string, captchaToken?: string) => Promise<AccountActionResult>;
+  createAccount: (
+    email: string,
+    password: string,
+    options?: { captchaToken?: string; displayName?: string },
+  ) => Promise<AccountActionResult>;
   continueAnonymously: (captchaToken?: string) => Promise<AccountActionResult>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<AccountActionResult>;
   /** Sai da conta e apaga deste navegador todo o cache de campanha. */
@@ -59,21 +65,23 @@ export const useAccountStore = create<AccountState>((set, get) => ({
   status: getRuntimeMode() === "supabase" ? "unknown" : "demo",
   email: null,
   userId: null,
+  displayName: null,
 
   refresh: async () => {
     if (getRuntimeMode() !== "supabase") {
-      set({ status: "demo", email: null, userId: null });
+      set({ status: "demo", email: null, userId: null, displayName: null });
       return;
     }
     const info = await getAccountInfo();
     if (!info) {
-      set({ status: "signed_out", email: null, userId: null });
+      set({ status: "signed_out", email: null, userId: null, displayName: null });
       return;
     }
     set({
       status: info.isAnonymous ? "anonymous" : "email",
       email: info.isAnonymous ? null : info.email,
       userId: info.userId,
+      displayName: info.displayName,
     });
   },
 
@@ -104,8 +112,8 @@ export const useAccountStore = create<AccountState>((set, get) => ({
     return result;
   },
 
-  createAccount: async (email, password, captchaToken) => {
-    const result = await createEmailAccount(email, password, captchaToken);
+  createAccount: async (email, password, options) => {
+    const result = await createEmailAccount(email, password, options);
     if (result.ok) {
       await get().refresh();
     }
@@ -133,6 +141,7 @@ export const useAccountStore = create<AccountState>((set, get) => ({
       status: getRuntimeMode() === "supabase" ? "signed_out" : "demo",
       email: null,
       userId: null,
+      displayName: null,
     });
   },
 }));

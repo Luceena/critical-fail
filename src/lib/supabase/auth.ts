@@ -97,6 +97,16 @@ export interface AccountInfo {
   /** E-mail da conta; `null` em sessão anônima. Só para o próprio usuário. */
   email: string | null;
   isAnonymous: boolean;
+  /**
+   * Nome de exibição sugerido (user_metadata, visível só ao próprio usuário).
+   * O nome em cada mesa continua sendo o `display_name` da campanha.
+   */
+  displayName: string | null;
+}
+
+function metadataFor(displayName?: string): { display_name: string } | undefined {
+  const clean = displayName?.trim().slice(0, 28);
+  return clean ? { display_name: clean } : undefined;
 }
 
 export type AccountActionResult =
@@ -145,6 +155,10 @@ export async function getAccountInfo(): Promise<AccountInfo | null> {
     userId: user.id,
     email: user.email ? user.email : null,
     isAnonymous: Boolean(user.is_anonymous),
+    displayName:
+      typeof user.user_metadata?.display_name === "string"
+        ? user.user_metadata.display_name
+        : null,
   };
 }
 
@@ -188,6 +202,7 @@ export async function signInWithEmail(
 export async function convertAnonymousAccount(
   email: string,
   password: string,
+  displayName?: string,
 ): Promise<AccountActionResult> {
   const supabase = getSupabaseBrowserClient();
   if (!supabase) {
@@ -198,9 +213,11 @@ export async function convertAnonymousAccount(
     return invalid(problem);
   }
   try {
+    const data = metadataFor(displayName);
     const { error } = await supabase.auth.updateUser({
       email: email.trim(),
       password,
+      ...(data ? { data } : {}),
     });
     if (error) {
       return fail(error);
@@ -218,7 +235,7 @@ export async function convertAnonymousAccount(
 export async function createEmailAccount(
   email: string,
   password: string,
-  captchaToken?: string,
+  options: { captchaToken?: string; displayName?: string } = {},
 ): Promise<AccountActionResult> {
   const supabase = getSupabaseBrowserClient();
   if (!supabase) {
@@ -230,13 +247,17 @@ export async function createEmailAccount(
   }
   const current = await getAccountInfo();
   if (current?.isAnonymous) {
-    return convertAnonymousAccount(email, password);
+    return convertAnonymousAccount(email, password, options.displayName);
   }
   try {
+    const metadata = metadataFor(options.displayName);
     const { data, error } = await supabase.auth.signUp({
       email: email.trim(),
       password,
-      ...(captchaToken ? { options: { captchaToken } } : {}),
+      options: {
+        ...(options.captchaToken ? { captchaToken: options.captchaToken } : {}),
+        ...(metadata ? { data: metadata } : {}),
+      },
     });
     if (error) {
       return fail(error);

@@ -67,12 +67,14 @@ describe("getAccountInfo", () => {
       userId: "u-1",
       email: "lyra@exemplo.com",
       isAnonymous: false,
+      displayName: null,
     });
     anonymousSession();
     expect(await getAccountInfo()).toEqual({
       userId: "u-anon",
       email: null,
       isAnonymous: true,
+      displayName: null,
     });
   });
 });
@@ -81,11 +83,14 @@ describe("createEmailAccount", () => {
   it("em sessão anônima converte com updateUser (mesmo user_id), nunca signUp", async () => {
     anonymousSession();
     fake.auth.updateUser.mockResolvedValue({ data: { user: {} }, error: null });
-    const res = await createEmailAccount(" lyra@exemplo.com ", "senha-forte-1");
+    const res = await createEmailAccount(" lyra@exemplo.com ", "senha-forte-1", {
+      displayName: "Lyra",
+    });
     expect(res).toEqual({ ok: true });
     expect(fake.auth.updateUser).toHaveBeenCalledWith({
       email: "lyra@exemplo.com",
       password: "senha-forte-1",
+      data: { display_name: "Lyra" },
     });
     expect(fake.auth.signUp).not.toHaveBeenCalled();
   });

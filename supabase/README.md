@@ -11,6 +11,7 @@ Os arquivos em `migrations/` rodam **em ordem**:
 | `20261129000200_revisao_pr3.sql` | Revisão do PR #3: templates presos a tokens ocultos na camada do Mestre, jogador lê só a cena ativa, reroll de Heroic Inspiration no servidor (uma vez por rolagem para jogadores, consumindo a Inspiration do personagem), id de template gerado no servidor, upload no Storage só com sessão e sem sobrescrita (bucket sem policy de update). Não apaga dados. |
 | `20261129000300_dono_das_fichas.sql` | RPC `set_character_owner`: o Mestre entrega/retoma fichas; os tokens da ficha acompanham o dono. Não apaga dados. |
 | `20261129000400_realtime_privado.sql` | Canais privados do Realtime: policies de `realtime.messages` para `vtt-room`, `vtt-gm-out`, `vtt-gm-in` e `vtt-gm`, e a RPC `fetch_room_log`. Não apaga dados. **Depois do deploy**, desligue "Allow public access" (ver abaixo). |
+| `20261129000500_membros.sql` | RPCs `remove_member` e `leave_campaign` (as fichas de quem sai ficam sem dono, com os tokens acompanhando; o último gm é protegido) e `regenerate_invite_code` (o código antigo deixa de valer). Não apaga dados além do vínculo removido. |
 
 **Projeto na nuvem (SQL Editor):** cole e rode cada arquivo, na ordem acima.
 **Supabase CLI:** `npx supabase db push` (projeto linkado) ou `npx supabase db reset` (local).
@@ -65,6 +66,28 @@ o `vtt-gm-in` e publica nele pelo envio REST.
    novo; um Mestre rebaixado continua lendo os canais do gm até reconectar ou
    até o token renovar.
 
+## Contas com e-mail e senha
+
+O login por e-mail e senha convive com o anônimo. Por enquanto **não há
+confirmação de e-mail nem "esqueci a senha" por e-mail**: o e-mail embutido do
+Supabase só envia para a equipe do projeto.
+
+**Passos no painel:**
+
+1. Authentication → Sign In / Providers → **Email** ativado, com **"Confirm email" desligado**.
+2. Tamanho mínimo de senha: **8** (o mesmo de `config.jsonc` e de `src/lib/auth/accountRules.ts`).
+3. **Anonymous** continua ativado.
+4. **"Secure password change" desligado** enquanto não houver SMTP. A troca de
+   senha no app confirma a senha atual antes de chamar `updateUser`.
+
+Criar conta numa sessão anônima usa `updateUser({ email, password })` na
+própria sessão, mantendo o mesmo `user_id`, as mesas, o papel e as fichas. O
+e-mail nunca é gravado em `campaign_members` nem em tabelas que outros membros
+leem.
+
+**Limitação:** sem confirmação, alguém pode se cadastrar com um e-mail que
+não é dele. Religue a confirmação quando houver serviço de e-mail.
+
 ## Usuários anônimos: cuidado ao limpar
 
 `campaign_members.user_id` referencia `auth.users` com **`on delete cascade`**.
@@ -83,7 +106,7 @@ Pré-requisito: Docker.
 
 ```bash
 npx supabase start          # sobe o stack local e aplica as migrações
-npm run test:rls            # RLS, RPCs, paridade TS × SQL e canais do Realtime
+npm run test:rls            # RLS, RPCs, paridade TS × SQL, Realtime, contas e membros
 npm run test:realtime       # só os canais do Realtime
 npx supabase db reset       # reaplica as migrações do zero, se necessário
 npx supabase stop

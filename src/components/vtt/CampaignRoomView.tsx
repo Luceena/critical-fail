@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   BookUser,
@@ -11,12 +12,16 @@ import {
   Database,
   FlaskConical,
   Loader2,
+  LogOut,
   MessageSquare,
+  RefreshCw,
   Settings2,
   Shield,
+  UserMinus,
   WifiOff,
   X,
 } from "lucide-react";
+import { AccountMenuPanel } from "@/components/account";
 import { ChatRollerPanel } from "@/components/chat";
 import {
   GmScreenDrawer,
@@ -31,6 +36,7 @@ import { TargetCard } from "@/components/vtt/TargetCard";
 import { UnitToggle } from "@/components/vtt/UnitToggle";
 import { cn } from "@/lib/utils";
 import {
+  useAccountStore,
   useCharacterStore,
   useCombatStore,
   usePreferencesStore,
@@ -50,6 +56,8 @@ function initialsOf(name: string): string {
 }
 
 export function CampaignRoomView({ campaignId }: { campaignId: string }) {
+  const router = useRouter();
+  const startAccountListening = useAccountStore((state) => state.startListening);
   const campaign = useRoomStore((state) => state.campaign);
   const self = useRoomStore((state) => state.self);
   const participants = useRoomStore((state) => state.participants);
@@ -95,6 +103,13 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
     initCampaignScenes,
     joinRoom,
   ]);
+
+  useEffect(() => {
+    if (runtimeMode !== "supabase") {
+      return;
+    }
+    return startAccountListening();
+  }, [runtimeMode, startAccountListening]);
 
   // Fecha o menu da sessão ao clicar fora
   useEffect(() => {
@@ -309,7 +324,7 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
         </button>
 
         {settingsOpen && self && (
-          <div className="frame absolute top-full right-0 mt-2 w-72 space-y-4 p-4 text-sm">
+          <div className="frame absolute top-full right-0 mt-2 max-h-[calc(100vh-96px)] w-72 space-y-4 overflow-y-auto p-4 text-sm">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -341,7 +356,7 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
             </form>
 
             {runtimeMode === "supabase" ? (
-              <RoomMembersPanel />
+              <RoomMembersPanel onLeft={() => router.push("/")} />
             ) : (
               <div className="space-y-1.5">
                 <span className="label-caps block">
@@ -412,6 +427,12 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
                 </>
               )}
             </p>
+
+            {runtimeMode === "supabase" && (
+              <div className="border-t border-slate-800 pt-3">
+                <AccountMenuPanel onSignedOut={() => router.push("/")} />
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -506,14 +527,27 @@ function RoomNotices() {
   );
 }
 
-/** Supabase: papel vindo de campaign_members; o Mestre promove/rebaixa. */
-function RoomMembersPanel() {
+/**
+ * Supabase: papel vindo de campaign_members. O Mestre promove/rebaixa, remove
+ * membros e troca o código de convite; qualquer membro pode sair da mesa.
+ */
+function RoomMembersPanel({ onLeft }: { onLeft: () => void }) {
   const self = useRoomStore((state) => state.self);
+  const campaign = useRoomStore((state) => state.campaign);
   const members = useRoomStore((state) => state.members);
   const setMemberRole = useRoomStore((state) => state.setMemberRole);
+  const removeMember = useRoomStore((state) => state.removeMember);
+  const leaveCampaign = useRoomStore((state) => state.leaveCampaign);
+  const regenerateInviteCode = useRoomStore((state) => state.regenerateInviteCode);
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [removedName, setRemovedName] = useState<string | null>(null);
+  const [confirmRegenerate, setConfirmRegenerate] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [busy, setBusy] = useState(false);
   const isGm = self?.role === "gm";
   const gmCount = members.filter((m) => m.role === "gm").length;
+  const selfIsLastGm = isGm && gmCount <= 1;
 
   const change = async (memberId: string, role: "gm" | "player") => {
     setPendingId(memberId);
@@ -521,6 +555,40 @@ function RoomMembersPanel() {
       await setMemberRole(memberId, role);
     } finally {
       setPendingId(null);
+    }
+  };
+
+  const remove = async (memberId: string, name: string) => {
+    setPendingId(memberId);
+    try {
+      if (await removeMember(memberId)) {
+        setRemovedName(name);
+      }
+    } finally {
+      setPendingId(null);
+      setConfirmRemoveId(null);
+    }
+  };
+
+  const regenerate = async () => {
+    setBusy(true);
+    try {
+      if (await regenerateInviteCode()) {
+        setRemovedName(null);
+      }
+    } finally {
+      setBusy(false);
+      setConfirmRegenerate(false);
+    }
+  };
+
+  const leave = async () => {
+    setBusy(true);
+    const ok = await leaveCampaign();
+    setBusy(false);
+    setConfirmLeave(false);
+    if (ok) {
+      onLeft();
     }
   };
 
@@ -542,42 +610,139 @@ function RoomMembersPanel() {
         )}
         {isGm ? "Mestre" : "Jogador"}
       </p>
+
+      {isGm && campaign && (
+        <div className="space-y-1.5 rounded border border-slate-800 bg-slate-950 p-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-400">
+              Código de convite:{" "}
+              <strong className="tracking-[0.08em] text-amber-300">
+                {campaign.inviteCode}
+              </strong>
+            </span>
+            {!confirmRegenerate && (
+              <button
+                type="button"
+                onClick={() => setConfirmRegenerate(true)}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-slate-700 px-1.5 py-0.5 font-semibold text-slate-300 hover:border-amber-500"
+              >
+                <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                Gerar novo código
+              </button>
+            )}
+          </div>
+          {confirmRegenerate && (
+            <div className="space-y-1.5">
+              <p className="text-amber-300">
+                O código atual deixa de funcionar: quem ainda não entrou vai precisar
+                do código novo.
+              </p>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setConfirmRegenerate(false)}
+                  className="cursor-pointer rounded border border-slate-700 py-1 font-semibold text-slate-300 hover:border-slate-500"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void regenerate()}
+                  className="cursor-pointer rounded bg-amber-500 py-1 font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                >
+                  Gerar código
+                </button>
+              </div>
+            </div>
+          )}
+          {removedName && !confirmRegenerate && (
+            <p role="status" className="text-slate-400">
+              {removedName} saiu da mesa. Gere um novo código para que não volte
+              com o código atual.
+            </p>
+          )}
+        </div>
+      )}
+
       {members.length > 0 && (
-        <ul aria-label="Membros da mesa" className="max-h-48 space-y-1 overflow-y-auto">
+        <ul aria-label="Membros da mesa" className="max-h-56 space-y-1 overflow-y-auto">
           {members.map((member) => {
             const isMe = member.id === self?.memberId;
             const memberIsGm = member.role === "gm";
             const isLastGm = memberIsGm && gmCount <= 1;
+            const confirming = confirmRemoveId === member.id;
             return (
               <li
                 key={member.id}
-                className="flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950 px-2 py-1.5 text-xs"
+                className="space-y-1 rounded border border-slate-800 bg-slate-950 px-2 py-1.5 text-xs"
               >
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span
-                    className="h-2.5 w-2.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: member.color }}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate text-slate-200">
-                    {member.displayName}
-                    {isMe ? " (você)" : ""}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: member.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate text-slate-200">
+                      {member.displayName}
+                      {isMe ? " (você)" : ""}
+                    </span>
+                    {memberIsGm && (
+                      <Crown className="h-3 w-3 shrink-0 text-amber-400" aria-label="Mestre" />
+                    )}
                   </span>
-                  {memberIsGm && (
-                    <Crown className="h-3 w-3 shrink-0 text-amber-400" aria-label="Mestre" />
+                  {isGm && !isLastGm && !confirming && (
+                    <span className="flex shrink-0 gap-1">
+                      <button
+                        type="button"
+                        disabled={pendingId === member.id}
+                        onClick={() =>
+                          void change(member.id, memberIsGm ? "player" : "gm")
+                        }
+                        className="cursor-pointer rounded border border-slate-700 px-1.5 py-0.5 font-semibold text-slate-300 hover:border-amber-500 disabled:opacity-50"
+                      >
+                        {memberIsGm ? "Rebaixar" : "Promover"}
+                      </button>
+                      {!isMe && (
+                        <button
+                          type="button"
+                          aria-label={`Remover ${member.displayName} da mesa`}
+                          title="Remover da mesa"
+                          disabled={pendingId === member.id}
+                          onClick={() => setConfirmRemoveId(member.id)}
+                          className="cursor-pointer rounded border border-slate-700 px-1 py-0.5 text-rose-300 hover:border-rose-500 disabled:opacity-50"
+                        >
+                          <UserMinus className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </span>
                   )}
-                </span>
-                {isGm && !isLastGm && (
-                  <button
-                    type="button"
-                    disabled={pendingId === member.id}
-                    onClick={() =>
-                      void change(member.id, memberIsGm ? "player" : "gm")
-                    }
-                    className="shrink-0 cursor-pointer rounded border border-slate-700 px-1.5 py-0.5 font-semibold text-slate-300 hover:border-amber-500 disabled:opacity-50"
-                  >
-                    {memberIsGm ? "Rebaixar" : "Promover a Mestre"}
-                  </button>
+                </div>
+                {confirming && (
+                  <div className="space-y-1">
+                    <p className="text-rose-200">
+                      Remover {member.displayName} da mesa? As fichas dele ficam sem
+                      dono.
+                    </p>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRemoveId(null)}
+                        className="cursor-pointer rounded border border-slate-700 py-0.5 font-semibold text-slate-300"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={pendingId === member.id}
+                        onClick={() => void remove(member.id, member.displayName)}
+                        className="cursor-pointer rounded bg-rose-600 py-0.5 font-bold text-white hover:bg-rose-500 disabled:opacity-50"
+                      >
+                        Remover da mesa
+                      </button>
+                    </div>
+                  </div>
                 )}
               </li>
             );
@@ -590,6 +755,51 @@ function RoomMembersPanel() {
         </p>
       )}
       {isGm && <CharacterOwnersList />}
+
+      <div className="space-y-1.5 border-t border-slate-800 pt-2">
+        {confirmLeave ? (
+          <>
+            <p className="text-xs text-rose-200">
+              Sair desta mesa? Suas fichas ficam sem dono e você precisará de um
+              código de convite para voltar.
+            </p>
+            <div className="grid grid-cols-2 gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setConfirmLeave(false)}
+                className="cursor-pointer rounded border border-slate-700 py-1 font-semibold text-slate-300"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void leave()}
+                className="cursor-pointer rounded bg-rose-600 py-1 font-bold text-white hover:bg-rose-500 disabled:opacity-50"
+              >
+                Sair da mesa
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              disabled={selfIsLastGm}
+              onClick={() => setConfirmLeave(true)}
+              className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded border border-slate-700 py-1 text-xs font-semibold text-slate-300 hover:border-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              Sair da mesa
+            </button>
+            {selfIsLastGm && (
+              <p className="text-xs text-slate-500">
+                Você é o único Mestre: promova outro membro antes de sair.
+              </p>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

@@ -28,7 +28,7 @@ import {
   insertRollLogToSupabase,
   setMemberRoleRemote,
   updateMyMemberProfileRemote,
-  updateRollLogInSupabase,
+  rerollDieWithInspirationRemote,
   type RemoteMembership,
 } from "@/lib/supabase";
 import type {
@@ -861,6 +861,28 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       return;
     }
 
+    // Supabase: o dado é rerrolado e gravado no servidor (o cliente só exibe).
+    if (get().runtimeMode === "supabase") {
+      void rerollDieWithInspirationRemote(entryId, groupIndex, dieIndex).then(
+        (res) => {
+          if (!res.ok) {
+            get().pushNotice(res.error);
+            return;
+          }
+          const serverEntry = res.data;
+          set((state) => {
+            const nextLogs = state.logs.map((item) =>
+              item.id === serverEntry.id ? serverEntry : item,
+            );
+            saveCampaignLogs(serverEntry.campaignId, nextLogs);
+            return { logs: nextLogs };
+          });
+          activeTransport?.broadcastLogUpdate(serverEntry);
+        },
+      );
+      return;
+    }
+
     const updatedRoll = rerollDie(
       target.payload.rollResult,
       groupIndex,
@@ -902,7 +924,6 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     );
     saveCampaignLogs(campaign.id, nextLogs);
     set({ logs: nextLogs });
-    void updateRollLogInSupabase(updatedEntry);
     activeTransport?.broadcastLogUpdate(updatedEntry);
   },
 }));

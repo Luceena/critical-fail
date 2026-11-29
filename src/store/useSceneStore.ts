@@ -302,10 +302,59 @@ function persistSceneChange(
     }
     const reconciled: TacticalScene = {
       ...current,
-      tokensState: { ...current.tokensState, ...res.data },
+      tokensState: { ...current.tokensState, ...res.data.tokensState },
     };
     replaceSceneInStore(reconciled);
     broadcastSceneUpdateToRoom(reconciled);
+  });
+}
+
+/**
+ * Grava `campaigns.active_scene_id` e só então avisa os pares: no Supabase o
+ * jogador só consegue ler a cena ativa, então ele busca a cena nova ao receber
+ * o aviso. `pending` é uma escrita que precisa terminar antes (ex.: criar a cena).
+ */
+function commitActiveScene(
+  campaignId: string,
+  sceneId: string,
+  pending?: Promise<unknown>,
+): void {
+  if (!isSupabaseSession()) {
+    void updateCampaignActiveSceneInSupabase(campaignId, sceneId);
+    broadcastSceneActivateToRoom(sceneId);
+    return;
+  }
+  void (pending ?? Promise.resolve())
+    .then(() => updateCampaignActiveSceneInSupabase(campaignId, sceneId))
+    .then(() => broadcastSceneActivateToRoom(sceneId));
+}
+
+/** Jogador no Supabase: busca a cena recém-ativada (a RLS só libera a ativa). */
+function fetchAndActivateScene(sceneId: string): void {
+  const role = currentRole();
+  if (!role) {
+    return;
+  }
+  void fetchSceneRemote(sceneId, role).then((scene) => {
+    if (!scene) {
+      return;
+    }
+    useSceneStore.setState((state) => {
+      if (state.campaignId !== scene.campaignId) {
+        return state;
+      }
+      const nextScenes = state.scenes.some((s) => s.id === scene.id)
+        ? state.scenes.map((s) => (s.id === scene.id ? scene : s))
+        : [...state.scenes, scene];
+      saveCampaignScenes(scene.campaignId, nextScenes);
+      saveCampaignActiveSceneId(scene.campaignId, scene.id);
+      return {
+        scenes: nextScenes,
+        activeSceneId: scene.id,
+        selectedTokenId: null,
+        ephemeralTokenPositions: {},
+      };
+    });
   });
 }
 
@@ -327,11 +376,22 @@ function preserveLocalHiddenTokens(
   if (missingHidden.length === 0) {
     return incoming;
   }
+  // Templates presos a esses tokens também não vêm na cena do jogador.
+  const missingHiddenIds = new Set(missingHidden.map((t) => t.id));
+  const incomingTemplates = incoming.tokensState.templates ?? [];
+  const incomingTemplateIds = new Set(incomingTemplates.map((t) => t.id));
+  const missingTemplates = (local.tokensState.templates ?? []).filter(
+    (tpl) =>
+      tpl.attachedTokenId &&
+      missingHiddenIds.has(tpl.attachedTokenId) &&
+      !incomingTemplateIds.has(tpl.id),
+  );
   return {
     ...incoming,
     tokensState: {
       ...incoming.tokensState,
       tokens: [...incoming.tokensState.tokens, ...missingHidden],
+      templates: [...incomingTemplates, ...missingTemplates],
     },
   };
 }
@@ -475,8 +535,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       pendingSpellAreaPrompt: null,
       ephemeralTokenPositions: {},
     });
-    void updateCampaignActiveSceneInSupabase(campaignId, sceneId);
-    broadcastSceneActivateToRoom(sceneId);
+    commitActiveScene(campaignId, sceneId);
   },
 
   createScene: (name: string, backdropTheme = "crypt") => {
@@ -519,9 +578,19 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       activeSceneId: created.id,
       selectedTokenId: null,
     });
-    persistSceneChange(created, {});
-    void updateCampaignActiveSceneInSupabase(targetCampaign, created.id);
-    broadcastSceneActivateToRoom(created.id);
+    if (isSupabaseSession()) {
+      // A cena precisa existir no banco antes de virar a ativa
+      const saved = saveGmSceneRemote(created).then((res) => {
+        if (!res.ok) {
+          notify(res.error);
+        }
+      });
+      broadcastSceneUpdateToRoom(created);
+      commitActiveScene(targetCampaign, created.id, saved);
+    } else {
+      persistSceneChange(created, {});
+      commitActiveScene(targetCampaign, created.id);
+    }
     return created;
   },
 
@@ -543,8 +612,12 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     }
     set({ scenes: nextScenes, activeSceneId: nextActive });
     void deleteSceneFromSupabase(sceneId);
-    void updateCampaignActiveSceneInSupabase(campaignId, nextActive);
     broadcastSceneDeleteToRoom(sceneId);
+    if (nextActive && nextActive !== activeSceneId) {
+      commitActiveScene(campaignId, nextActive);
+    } else if (!nextActive) {
+      void updateCampaignActiveSceneInSupabase(campaignId, null);
+    }
   },
 
   updateActiveScene: (updater, options = {}) => {
@@ -1307,6 +1380,11 @@ registerRoomSceneSyncHooks({
     });
   },
   onRemoteSceneActivate: (sceneId) => {
+    const known = useSceneStore.getState().scenes.some((s) => s.id === sceneId);
+    if (!known && isSupabaseSession()) {
+      fetchAndActivateScene(sceneId);
+      return;
+    }
     useSceneStore.setState((state) => {
       if (!state.campaignId || !state.scenes.some((s) => s.id === sceneId)) {
         return state;

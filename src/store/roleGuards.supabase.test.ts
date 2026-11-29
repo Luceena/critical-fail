@@ -19,7 +19,12 @@ const remote = vi.hoisted(() => {
   return {
     saveGmSceneRemote: vi.fn(() => ok(null)),
     setTokenHiddenRemote: vi.fn(() => ok(null)),
-    playerSceneOpRemote: vi.fn(() => ok({ tokens: [] })),
+    playerSceneOpRemote: vi.fn(() =>
+      ok({ tokensState: { tokens: [] }, templateId: null }),
+    ),
+    rerollDieWithInspirationRemote: vi.fn(() =>
+      Promise.resolve({ ok: false as const, error: "x", code: null }),
+    ),
     saveGmEncounterRemote: vi.fn(() => ok(null)),
     upsertOwnInitiativeRemote: vi.fn(() =>
       ok({
@@ -77,7 +82,7 @@ const { useCharacterStore } = await import("./useCharacterStore");
 const { useCombatStore } = await import("./useCombatStore");
 const { useRoomStore } = await import("./useRoomStore");
 const { useSceneStore } = await import("./useSceneStore");
-const { createBlankCharacterSheet, GM_ONLY_DENIED_MESSAGE } =
+const { createBlankCharacterSheet, GM_ONLY_DENIED_MESSAGE, rollDice } =
   await import("@/engine");
 
 const CAMPAIGN_ID = "camp-1";
@@ -402,6 +407,36 @@ describe("Supabase · Jogador", () => {
     useRoomStore.getState().setDemoRole("gm");
     expect(useRoomStore.getState().self?.role).toBe("player");
   });
+
+  it("Heroic Inspiration: o reroll é feito pela RPC do servidor, não no cliente", () => {
+    const roll = rollDice("1d20 + 5");
+    useRoomStore.setState({
+      logs: [
+        {
+          id: "log-1",
+          campaignId: CAMPAIGN_ID,
+          authorId: "m-player",
+          authorName: "Lyra",
+          authorRole: "player",
+          authorColor: "#10b981",
+          visibility: "public",
+          kind: "roll",
+          payload: { rollResult: roll },
+          createdAt: "2026-11-29T00:00:00.000Z",
+        },
+      ],
+    });
+
+    useRoomStore.getState().rerollDieWithInspiration("log-1", 0, 0);
+
+    expect(remote.rerollDieWithInspirationRemote).toHaveBeenCalledWith(
+      "log-1",
+      0,
+      0,
+    );
+    // O log local só muda quando o servidor responde
+    expect(useRoomStore.getState().logs[0]?.payload.rollResult).toBe(roll);
+  });
 });
 
 describe("Supabase · Mestre", () => {
@@ -443,6 +478,20 @@ describe("Supabase · Mestre", () => {
     useSceneStore.getState().setFogEnabled(true);
     expect(useSceneStore.getState().scenes[0]?.fogState.enabled).toBe(true);
     expect(remote.saveGmSceneRemote).toHaveBeenCalled();
+  });
+
+  it("ativar cena grava active_scene_id (o jogador só lê a cena ativa)", () => {
+    const second: TacticalScene = { ...scene(), id: "scene-2", name: "Torre" };
+    useSceneStore.setState((state) => ({ scenes: [...state.scenes, second] }));
+    useSceneStore.getState().activateScene("scene-2");
+
+    expect(useSceneStore.getState().activeSceneId).toBe("scene-2");
+    return vi.waitFor(() =>
+      expect(remote.updateCampaignActiveSceneInSupabase).toHaveBeenCalledWith(
+        CAMPAIGN_ID,
+        "scene-2",
+      ),
+    );
   });
 
   it("promove um membro a Mestre pela RPC set_member_role", async () => {

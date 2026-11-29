@@ -308,6 +308,13 @@ describe("end_own_turn (fluxo completo) × advanceCombatTurn", () => {
         },
       }),
     );
+    // O jogador só lê a cena ativa
+    expectOk(
+      await gm
+        .from("campaigns")
+        .update({ active_scene_id: sceneId })
+        .eq("id", campaignId),
+    );
   });
 
   it("jogador entra no turno do oculto: índice/rodada iguais ao TS, condições do oculto reduzidas, projeção esconde", async () => {

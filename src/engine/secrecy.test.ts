@@ -10,6 +10,7 @@ import {
   mergeHiddenTokens,
   projectEncounterForPlayers,
   projectSceneForPlayers,
+  splitHiddenTemplates,
   splitHiddenTokens,
 } from "./secrecy";
 
@@ -88,6 +89,37 @@ describe("splitHiddenTokens / mergeHiddenTokens", () => {
       "goblin",
     ]);
     expect(merged.tokensState.tokens[2]?.hiddenFromPlayers).toBe(true);
+  });
+
+  it("templates presos a token oculto também ficam na camada do Mestre", () => {
+    const base = scene([token("a"), token("goblin", true)]);
+    const withTemplates: TacticalScene = {
+      ...base,
+      tokensState: {
+        ...base.tokensState,
+        templates: [
+          { id: "aura-a", kind: "Emanation", color: "#fff", originFeet: { xFeet: 0, yFeet: 0 }, sizeFeet: 10, rotationDeg: 0, attachedTokenId: "a" },
+          { id: "aura-goblin", kind: "Emanation", color: "#f00", originFeet: { xFeet: 0, yFeet: 0 }, sizeFeet: 10, rotationDeg: 0, attachedTokenId: "goblin" },
+          { id: "livre", kind: "Sphere", color: "#0f0", originFeet: { xFeet: 5, yFeet: 5 }, sizeFeet: 20, rotationDeg: 0 },
+        ],
+      },
+    };
+    const projected = projectSceneForPlayers(withTemplates);
+    expect(projected.tokensState.templates?.map((t) => t.id)).toEqual([
+      "aura-a",
+      "livre",
+    ]);
+
+    const { hiddenTemplates } = splitHiddenTemplates(
+      withTemplates.tokensState.templates ?? [],
+      new Set(["goblin"]),
+    );
+    const merged = mergeHiddenTokens(projected, [token("goblin", true)], hiddenTemplates);
+    expect(merged.tokensState.templates?.map((t) => t.id)).toEqual([
+      "aura-a",
+      "livre",
+      "aura-goblin",
+    ]);
   });
 
   it("projectSceneForPlayers remove os ocultos", () => {

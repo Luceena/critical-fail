@@ -15,6 +15,7 @@ import type {
   FogStateData,
   LogEntryKind,
   MemberRole,
+  PlacedAreaTemplate,
   PlayerSceneOp,
   RollLogPayload,
   RollVisibility,
@@ -77,6 +78,7 @@ interface SceneDbRow {
 interface SceneGmLayerDbRow {
   scene_id: string;
   hidden_tokens: SceneToken[];
+  hidden_templates: PlacedAreaTemplate[] | null;
 }
 
 interface RollLogDbRow {
@@ -119,6 +121,7 @@ export const EMPTY_ENCOUNTER: CombatEncounterState = {
 const ERROR_MESSAGES_PT_BR: Readonly<Record<string, string>> = {
   not_authenticated: "Sessão expirada. Recarregue a página.",
   forbidden: "Ação restrita ao Mestre.",
+  log_not_found: "Rolagem não encontrada.",
   campaign_not_found: "Nenhuma campanha encontrada com este código de convite.",
   last_gm: "A mesa precisa de pelo menos um Mestre.",
   invalid_display_name: "Apelido inválido (1 a 28 caracteres).",
@@ -431,11 +434,15 @@ export async function hydrateCampaignFromSupabase(
           .select("*")
           .eq("campaign_id", campaignId)
           .returns<CharacterDbRow[]>(),
-        supabase
-          .from("scenes")
-          .select("*")
-          .eq("campaign_id", campaignId)
-          .returns<SceneDbRow[]>(),
+        // Jogador: só a cena ativa (a RLS também restringe); Mestre: todas.
+        (isGm
+          ? supabase.from("scenes").select("*").eq("campaign_id", campaignId)
+          : supabase
+              .from("scenes")
+              .select("*")
+              .eq("campaign_id", campaignId)
+              .eq("id", campaign.activeSceneId ?? "")
+        ).returns<SceneDbRow[]>(),
         supabase.rpc("fetch_room_logs", {
           p_campaign_id: campaignId,
           p_limit: 150,
@@ -443,7 +450,7 @@ export async function hydrateCampaignFromSupabase(
         isGm
           ? supabase
               .from("scene_gm_layers")
-              .select("scene_id, hidden_tokens")
+              .select("scene_id, hidden_tokens, hidden_templates")
               .eq("campaign_id", campaignId)
               .returns<SceneGmLayerDbRow[]>()
           : Promise.resolve({ data: [] as SceneGmLayerDbRow[], error: null }),
@@ -464,18 +471,23 @@ export async function hydrateCampaignFromSupabase(
         .insert(characters.map(toCharacterInsert));
     }
 
-    const hiddenByScene = new Map<string, SceneToken[]>();
+    const hiddenByScene = new Map<string, SceneGmLayerDbRow>();
     for (const layer of layersRes.data ?? []) {
-      hiddenByScene.set(layer.scene_id, layer.hidden_tokens ?? []);
+      hiddenByScene.set(layer.scene_id, layer);
     }
 
     let scenes = (scenesRes.data ?? []).map((row) =>
       mapSceneRow(row),
     );
     if (isGm) {
-      scenes = scenes.map((scene) =>
-        mergeHiddenTokens(scene, hiddenByScene.get(scene.id) ?? []),
-      );
+      scenes = scenes.map((scene) => {
+        const layer = hiddenByScene.get(scene.id);
+        return mergeHiddenTokens(
+          scene,
+          layer?.hidden_tokens ?? [],
+          layer?.hidden_templates ?? [],
+        );
+      });
       if (scenes.length === 0) {
         scenes = createDemoCampaignScenes(campaignId);
         for (const scene of scenes) {
@@ -559,10 +571,14 @@ export async function fetchSceneRemote(
   }
   const layer = await supabase
     .from("scene_gm_layers")
-    .select("scene_id, hidden_tokens")
+    .select("scene_id, hidden_tokens, hidden_templates")
     .eq("scene_id", sceneId)
     .maybeSingle<SceneGmLayerDbRow>();
-  return mergeHiddenTokens(scene, layer.data?.hidden_tokens ?? []);
+  return mergeHiddenTokens(
+    scene,
+    layer.data?.hidden_tokens ?? [],
+    layer.data?.hidden_templates ?? [],
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -709,12 +725,19 @@ export async function setTokenHiddenRemote(
   });
 }
 
-/** Jogador: operação de cena validada no servidor. Retorna `tokens_state` atualizado. */
+export interface PlayerSceneOpResult {
+  /** Parte visível da cena após a operação (fonte da verdade). */
+  tokensState: TokensStateData;
+  /** Id gerado pelo servidor em `place_template` (o do cliente é ignorado). */
+  templateId: string | null;
+}
+
+/** Jogador: operação de cena validada no servidor (só na cena ativa). */
 export async function playerSceneOpRemote(
   sceneId: string,
   op: PlayerSceneOp,
-): Promise<RemoteResult<TokensStateData>> {
-  return callRpc<TokensStateData>("player_scene_op", {
+): Promise<RemoteResult<PlayerSceneOpResult>> {
+  return callRpc<PlayerSceneOpResult>("player_scene_op", {
     p_scene_id: sceneId,
     p_op: op,
   });
@@ -764,25 +787,19 @@ export async function insertRollLogToSupabase(
   }
 }
 
-export async function updateRollLogInSupabase(
-  entry: RoomLogEntry,
-): Promise<void> {
-  const supabase = remoteClient();
-  if (!supabase) {
-    return;
-  }
-  try {
-    await supabase
-      .from("roll_logs")
-      .update({
-        payload: {
-          ...entry.payload,
-          authorId: entry.authorId,
-          authorColor: entry.authorColor,
-        },
-      })
-      .eq("id", entry.id);
-  } catch {
-    // Fallback silencioso
-  }
+/**
+ * Heroic Inspiration: o servidor rerrola UM dado e grava a rolagem.
+ * Só o autor (ou o Mestre) pode; rolagem cega, só o Mestre.
+ */
+export async function rerollDieWithInspirationRemote(
+  logId: string,
+  groupIndex: number,
+  dieIndex: number,
+): Promise<RemoteResult<RoomLogEntry>> {
+  const result = await callRpc<RollLogDbRow>("reroll_die_with_inspiration", {
+    p_log_id: logId,
+    p_group_index: groupIndex,
+    p_die_index: dieIndex,
+  });
+  return result.ok ? { ok: true, data: mapRollLogRow(result.data) } : result;
 }

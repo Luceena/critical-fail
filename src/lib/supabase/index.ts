@@ -34,9 +34,10 @@ export {
   updateCampaignActiveSceneInSupabase,
   updateCharacterInSupabase,
   updateMyMemberProfileRemote,
-  updateRollLogInSupabase,
+  rerollDieWithInspirationRemote,
   upsertOwnInitiativeRemote,
   type EndTurnRemoteResult,
+  type PlayerSceneOpResult,
   type RemoteMembership,
   type RemoteResult,
 } from "./supabaseRepo";

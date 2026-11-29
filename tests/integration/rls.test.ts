@@ -7,6 +7,7 @@ import type {
   TacticalScene,
   TokensStateData,
 } from "@/types";
+import { rerollDie, rollDice, type RollResult } from "@/engine/dice";
 import {
   expectError,
   expectOk,
@@ -47,6 +48,11 @@ interface LogRow {
   visibility: "public" | "gm_only" | "blind";
   author_member_id: string | null;
   payload: Record<string, unknown>;
+}
+
+interface SceneOpResult {
+  tokensState: TokensStateData;
+  templateId: string | null;
 }
 
 const INVITE_ALPHABET = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8,}$/;
@@ -110,6 +116,26 @@ function sceneFixture(campaignId: string): TacticalScene {
           attachedTokenId: "tok-hero",
           casterCharacterId: PLAYER_CHAR_ID,
           concentrationLinked: true,
+        },
+        {
+          id: "tpl-goblin-aura",
+          kind: "Emanation",
+          color: "#7c3aed",
+          originFeet: { xFeet: 12.5, yFeet: 12.5 },
+          sizeFeet: 10,
+          rotationDeg: 0,
+          attachedTokenId: "tok-goblin",
+          casterCharacterId: null,
+        },
+        {
+          id: "tpl-ogro-aura",
+          kind: "Emanation",
+          color: "#dc2626",
+          originFeet: { xFeet: 12.5, yFeet: 12.5 },
+          sizeFeet: 5,
+          rotationDeg: 0,
+          attachedTokenId: "tok-ogro",
+          casterCharacterId: null,
         },
         {
           id: "tpl-gm",
@@ -253,6 +279,12 @@ beforeAll(async () => {
     await gm.rpc("gm_save_scene", { p_scene: sceneFixture(campaign.id) }),
   );
   expectOk(
+    await gm
+      .from("campaigns")
+      .update({ active_scene_id: SCENE_ID })
+      .eq("id", campaign.id),
+  );
+  expectOk(
     await gm.rpc("gm_save_encounter", {
       p_campaign_id: campaign.id,
       p_full: encounterFixture(0),
@@ -373,6 +405,12 @@ describe("sem sessão (anon)", () => {
     ["project_encounter", { p_full: {}, p_hidden_token_ids: [] }],
     ["advance_encounter_turn", { p_state: {} }],
     ["tick_conditions", { p_conditions: [] }],
+    [
+      "reroll_die_with_inspiration",
+      { p_log_id: "x", p_group_index: 0, p_die_index: 0 },
+    ],
+    ["finalize_dice_group", { p_group: {} }],
+    ["finalize_roll_result", { p_result: {} }],
     ["my_member_id", { p_campaign_id: "x" }],
     ["is_campaign_gm", { p_campaign_id: "x" }],
     ["is_campaign_member", { p_campaign_id: "x" }],
@@ -422,6 +460,7 @@ describe("funções internas não são expostas nem a usuários autenticados", (
       { p_campaign_id: "x", p_token: {}, p_member_id: "x" },
     ],
     ["assert_member_fields", { p_display_name: "x", p_color: "#ffffff" }],
+    ["roll_server_die", { p_sides: 20 }],
   ] as Array<[string, Record<string, unknown>]>)("%s", async (fn, args) => {
     const err = expectError(await player.rpc(fn, args));
     expect(err.code).toBe("42501");
@@ -676,18 +715,23 @@ describe("player: escrita permitida", () => {
         p_scene_id: SCENE_ID,
         p_op: { kind: "move_token", tokenId: "tok-hero", xFeet: 25, yFeet: 30 },
       }),
-    ) as TokensStateData;
-    expect(state.tokens.find((t) => t.id === "tok-hero")?.position).toEqual({
+    ) as SceneOpResult;
+    expect(
+      state.tokensState.tokens.find((t) => t.id === "tok-hero")?.position,
+    ).toEqual({
       xFeet: 25,
       yFeet: 30,
     });
     expect(
-      state.templates?.find((t) => t.id === "tpl-hero-aura")?.originFeet,
+      state.tokensState.templates?.find((t) => t.id === "tpl-hero-aura")
+        ?.originFeet,
     ).toEqual({ xFeet: 27.5, yFeet: 32.5 });
-    expect(state.tokens.map((t) => t.id)).not.toContain("tok-goblin");
+    expect(state.tokensState.tokens.map((t) => t.id)).not.toContain(
+      "tok-goblin",
+    );
   });
 
-  it("marcador de área livre: grava placedByMemberId e só o autor remove", async () => {
+  it("marcador de área livre: id gerado no servidor, grava placedByMemberId e só o autor remove", async () => {
     const placed = expectOk(
       await player.rpc("player_scene_op", {
         p_scene_id: SCENE_ID,
@@ -704,18 +748,30 @@ describe("player: escrita permitida", () => {
           },
         },
       }),
-    ) as TokensStateData;
+    ) as SceneOpResult;
+    // O id enviado pelo cliente é ignorado
+    expect(placed.templateId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(placed.templateId).not.toBe("tpl-free");
     expect(
-      placed.templates?.find((t) => t.id === "tpl-free")?.placedByMemberId,
-    ).toBe(playerMember.id);
+      placed.tokensState.templates?.some((t) => t.id === "tpl-free"),
+    ).toBe(false);
+    const serverTemplate = placed.tokensState.templates?.find(
+      (t) => t.id === placed.templateId,
+    );
+    expect(serverTemplate?.placedByMemberId).toBe(playerMember.id);
 
     const removed = expectOk(
       await player.rpc("player_scene_op", {
         p_scene_id: SCENE_ID,
-        p_op: { kind: "remove_own_template", templateId: "tpl-free" },
+        p_op: {
+          kind: "remove_own_template",
+          templateId: placed.templateId,
+        },
       }),
-    ) as TokensStateData;
-    expect(removed.templates?.some((t) => t.id === "tpl-free")).toBe(false);
+    ) as SceneOpResult;
+    expect(
+      removed.tokensState.templates?.some((t) => t.id === placed.templateId),
+    ).toBe(false);
   });
 
   it("perder concentração remove a Emanation ligada", async () => {
@@ -728,11 +784,14 @@ describe("player: escrita permitida", () => {
           isConcentrating: false,
         },
       }),
-    ) as TokensStateData;
-    expect(state.templates?.some((t) => t.id === "tpl-hero-aura")).toBe(false);
-    expect(state.tokens.find((t) => t.id === "tok-hero")?.isConcentrating).toBe(
-      false,
-    );
+    ) as SceneOpResult;
+    expect(
+      state.tokensState.templates?.some((t) => t.id === "tpl-hero-aura"),
+    ).toBe(false);
+    expect(
+      state.tokensState.tokens.find((t) => t.id === "tok-hero")
+        ?.isConcentrating,
+    ).toBe(false);
   });
 
   it("edita a própria ficha", async () => {
@@ -835,5 +894,335 @@ describe("gm", () => {
     expect(
       expectOk(await player.from("scene_gm_layers").select("scene_id")),
     ).toEqual([]);
+  });
+});
+
+describe("revisão do PR #3", () => {
+  async function playerTemplateIds(): Promise<string[]> {
+    const rows = expectOk(
+      await player
+        .from("scenes")
+        .select("tokens_state")
+        .eq("id", SCENE_ID)
+        .returns<Array<{ tokens_state: TokensStateData }>>(),
+    );
+    return (rows[0]?.tokens_state.templates ?? []).map((t) => t.id);
+  }
+
+  async function gmHiddenTemplateIds(): Promise<string[]> {
+    const rows = expectOk(
+      await gm
+        .from("scene_gm_layers")
+        .select("hidden_templates")
+        .eq("scene_id", SCENE_ID),
+    ) as Array<{ hidden_templates: Array<{ id: string }> }>;
+    return (rows[0]?.hidden_templates ?? []).map((t) => t.id);
+  }
+
+  it("1. template preso a token oculto fica na camada do Mestre", async () => {
+    expect(await playerTemplateIds()).not.toContain("tpl-goblin-aura");
+    expect(await gmHiddenTemplateIds()).toEqual(["tpl-goblin-aura"]);
+  });
+
+  it("1. set_token_hidden leva e traz os templates presos ao token", async () => {
+    expect(await playerTemplateIds()).toContain("tpl-ogro-aura");
+
+    expectOk(
+      await gm.rpc("set_token_hidden", {
+        p_scene_id: SCENE_ID,
+        p_token_id: "tok-ogro",
+        p_hidden: true,
+      }),
+    );
+    expect(await playerTemplateIds()).not.toContain("tpl-ogro-aura");
+    expect(await gmHiddenTemplateIds()).toContain("tpl-ogro-aura");
+
+    expectOk(
+      await gm.rpc("set_token_hidden", {
+        p_scene_id: SCENE_ID,
+        p_token_id: "tok-goblin",
+        p_hidden: false,
+      }),
+    );
+    expect(await playerTemplateIds()).toContain("tpl-goblin-aura");
+
+    // Restaura o estado inicial
+    expectOk(
+      await gm.rpc("set_token_hidden", {
+        p_scene_id: SCENE_ID,
+        p_token_id: "tok-goblin",
+        p_hidden: true,
+      }),
+    );
+    expectOk(
+      await gm.rpc("set_token_hidden", {
+        p_scene_id: SCENE_ID,
+        p_token_id: "tok-ogro",
+        p_hidden: false,
+      }),
+    );
+    expect(await playerTemplateIds()).toContain("tpl-ogro-aura");
+    expect(await playerTemplateIds()).not.toContain("tpl-goblin-aura");
+    expect(await gmHiddenTemplateIds()).toEqual(["tpl-goblin-aura"]);
+  });
+
+  it("2. jogador só lê a cena ativa; Mestre lê todas", async () => {
+    const otherSceneId = crypto.randomUUID();
+    expectOk(
+      await gm.rpc("gm_save_scene", {
+        p_scene: {
+          ...sceneFixture(campaign.id),
+          id: otherSceneId,
+          name: "Torre (próxima sessão)",
+        },
+      }),
+    );
+
+    const playerScenes = expectOk(
+      await player.from("scenes").select("id").eq("campaign_id", campaign.id),
+    ) as Array<{ id: string }>;
+    expect(playerScenes.map((r) => r.id)).toEqual([SCENE_ID]);
+    const gmScenes = expectOk(
+      await gm.from("scenes").select("id").eq("campaign_id", campaign.id),
+    ) as Array<{ id: string }>;
+    expect(gmScenes.map((r) => r.id).sort()).toEqual(
+      [SCENE_ID, otherSceneId].sort(),
+    );
+
+    // Também não escreve em cena inativa
+    const op = expectError(
+      await player.rpc("player_scene_op", {
+        p_scene_id: otherSceneId,
+        p_op: { kind: "move_token", tokenId: "tok-hero", xFeet: 0, yFeet: 0 },
+      }),
+    );
+    expect(op.message).toContain("forbidden");
+
+    // Ao ativar a outra cena, o jogador passa a ler só ela
+    expectOk(
+      await gm
+        .from("campaigns")
+        .update({ active_scene_id: otherSceneId })
+        .eq("id", campaign.id),
+    );
+    const afterSwitch = expectOk(
+      await player.from("scenes").select("id").eq("campaign_id", campaign.id),
+    ) as Array<{ id: string }>;
+    expect(afterSwitch.map((r) => r.id)).toEqual([otherSceneId]);
+
+    expectOk(await gm.from("scenes").delete().eq("id", otherSceneId));
+    expectOk(
+      await gm
+        .from("campaigns")
+        .update({ active_scene_id: SCENE_ID })
+        .eq("id", campaign.id),
+    );
+  });
+
+  describe("3. roll_logs: sem update direto do autor; reroll no servidor", () => {
+    const ownLogId = crypto.randomUUID();
+    const gmLogId = crypto.randomUUID();
+    const ownBlindId = crypto.randomUUID();
+    const originalRoll = rollDice("1d20 + 4");
+
+    async function readLog(id: string): Promise<LogRow> {
+      const rows = expectOk(
+        await gm
+          .from("roll_logs")
+          .select("id, visibility, author_member_id, payload")
+          .eq("id", id),
+      ) as LogRow[];
+      return rows[0]!;
+    }
+
+    beforeAll(async () => {
+      const base = {
+        campaign_id: campaign.id,
+        kind: "roll",
+        payload: {
+          text: "Ataque",
+          rollResult: originalRoll,
+          d20Test: { kind: "attack", rollMode: "normal", target: 15 },
+        },
+      };
+      expectOk(
+        await player.from("roll_logs").insert({
+          ...base,
+          id: ownLogId,
+          author_member_id: playerMember.id,
+          author_name: "Lyra",
+          author_role: "player",
+          visibility: "public",
+        }),
+      );
+      expectOk(
+        await player.from("roll_logs").insert({
+          ...base,
+          id: ownBlindId,
+          author_member_id: playerMember.id,
+          author_name: "Lyra",
+          author_role: "player",
+          visibility: "blind",
+        }),
+      );
+      expectOk(
+        await gm.from("roll_logs").insert({
+          ...base,
+          id: gmLogId,
+          author_member_id: gmMember.id,
+          author_name: "Mestre",
+          author_role: "gm",
+          visibility: "public",
+        }),
+      );
+    });
+
+    it("player não altera o total da própria rolagem via update", async () => {
+      const forged = {
+        ...originalRoll,
+        total: 99,
+        isCriticalSuccess: true,
+      };
+      const res = await player
+        .from("roll_logs")
+        .update({ payload: { text: "Ataque", rollResult: forged } })
+        .eq("id", ownLogId)
+        .select("id");
+      // A RLS filtra a linha: nada é atualizado (sem erro ou com 0 linhas)
+      expect(res.data ?? []).toEqual([]);
+      const stored = await readLog(ownLogId);
+      expect(
+        (stored.payload.rollResult as { total: number }).total,
+      ).toBe(originalRoll.total);
+    });
+
+    it("player rerrola UM dado da própria rolagem pela RPC (resultado igual ao motor TS)", async () => {
+      const updated = expectOk(
+        await player.rpc("reroll_die_with_inspiration", {
+          p_log_id: ownLogId,
+          p_group_index: 0,
+          p_die_index: 0,
+        }),
+      ) as LogRow;
+      const result = updated.payload.rollResult as RollResult;
+      const newDie = result.groups[0]!.rolls[0]!;
+      expect(newDie.rerolledCount).toBe(1);
+      expect(newDie.value).toBeGreaterThanOrEqual(1);
+      expect(newDie.value).toBeLessThanOrEqual(20);
+
+      // Mesmo resultado que o motor TS produziria com esse valor de dado
+      const sides = originalRoll.groups[0]!.sides;
+      const expected = rerollDie(
+        originalRoll,
+        0,
+        0,
+        () => (newDie.value - 0.5) / sides,
+      );
+      expect(result).toEqual(expected);
+      expect(updated.payload.heroicInspirationUsedBy).toBe("Lyra");
+      const d20 = updated.payload.d20Test as { succeeded?: boolean };
+      expect(d20.succeeded).toBe(
+        expected.isCriticalSuccess
+          ? true
+          : expected.isCriticalFailure
+            ? false
+            : expected.total >= 15,
+      );
+    });
+
+    it("player não rerrola rolagem alheia nem a própria rolagem cega", async () => {
+      for (const id of [gmLogId, ownBlindId]) {
+        const err = expectError(
+          await player.rpc("reroll_die_with_inspiration", {
+            p_log_id: id,
+            p_group_index: 0,
+            p_die_index: 0,
+          }),
+        );
+        expect(err.message).toContain("forbidden");
+      }
+    });
+
+    it("gm pode atualizar log diretamente e rerrolar rolagem cega", async () => {
+      expectOk(
+        await gm
+          .from("roll_logs")
+          .update({ payload: { text: "editado pelo Mestre" } })
+          .eq("id", gmLogId),
+      );
+      expect((await readLog(gmLogId)).payload.text).toBe(
+        "editado pelo Mestre",
+      );
+      expectOk(
+        await gm.rpc("reroll_die_with_inspiration", {
+          p_log_id: ownBlindId,
+          p_group_index: 0,
+          p_die_index: 0,
+        }),
+      );
+    });
+
+    it("índices inválidos são recusados", async () => {
+      const err = expectError(
+        await player.rpc("reroll_die_with_inspiration", {
+          p_log_id: ownLogId,
+          p_group_index: 5,
+          p_die_index: 0,
+        }),
+      );
+      expect(err.message).toContain("invalid_group");
+    });
+  });
+
+  it("5. upsert_own_initiative ignora p_token_id do jogador", async () => {
+    expectOk(
+      await gm.rpc("gm_save_encounter", {
+        p_campaign_id: campaign.id,
+        p_full: encounterFixture(0),
+      }),
+    );
+    expectOk(
+      await player.rpc("upsert_own_initiative", {
+        p_campaign_id: campaign.id,
+        p_character_id: PLAYER_CHAR_ID,
+        p_initiative_total: 21,
+        p_dex_modifier: 3,
+        p_token_id: "tok-ogro",
+        p_scene_id: SCENE_ID,
+      }),
+    );
+    const rows = expectOk(
+      await gm
+        .from("campaign_gm_private")
+        .select("encounter_full")
+        .eq("campaign_id", campaign.id),
+    ) as Array<{ encounter_full: CombatEncounterState }>;
+    const combatants = rows[0]!.encounter_full.combatants;
+    const hero = combatants.find((c) => c.characterId === PLAYER_CHAR_ID);
+    const ogro = combatants.find((c) => c.id === "c-ogro");
+    expect(hero?.tokenId).toBe("tok-hero");
+    expect(hero?.initiativeTotal).toBe(21);
+    // O combatente do ogro não foi sequestrado pelo jogador
+    expect(ogro?.characterId).toBeNull();
+    expect(ogro?.initiativeTotal).toBe(8);
+  });
+
+  it("6. storage vtt-media: upload só com sessão", async () => {
+    const webp = new Blob([new Uint8Array([82, 73, 70, 70, 0, 0, 0, 0])], {
+      type: "image/webp",
+    });
+    const anonUpload = await anon.storage
+      .from("vtt-media")
+      .upload(`tokens/${crypto.randomUUID()}.webp`, webp, {
+        contentType: "image/webp",
+      });
+    expect(anonUpload.error).not.toBeNull();
+
+    const authUpload = await player.storage
+      .from("vtt-media")
+      .upload(`tokens/${crypto.randomUUID()}.webp`, webp, {
+        contentType: "image/webp",
+      });
+    expect(authUpload.error).toBeNull();
   });
 });

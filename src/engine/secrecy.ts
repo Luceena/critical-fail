@@ -1,6 +1,7 @@
 import type {
   CombatEncounterState,
   CombatantEntry,
+  PlacedAreaTemplate,
   SceneToken,
   TacticalScene,
 } from "@/types";
@@ -41,19 +42,50 @@ export function splitHiddenTokens(
   return { visibleTokens, hiddenTokens };
 }
 
+export interface SplitTemplates {
+  visibleTemplates: PlacedAreaTemplate[];
+  hiddenTemplates: PlacedAreaTemplate[];
+}
+
 /**
- * Recompõe a cena do Mestre: tokens visíveis seguidos dos ocultos (sem duplicar ids).
- * Tokens vindos da camada oculta são sempre marcados com `hiddenFromPlayers: true`.
+ * Templates presos (`attachedTokenId`) a um token oculto também são segredo:
+ * revelariam a posição do token. Espelha a separação em `gm_save_scene`.
+ */
+export function splitHiddenTemplates(
+  templates: readonly PlacedAreaTemplate[],
+  hiddenTokenIds: ReadonlySet<string>,
+): SplitTemplates {
+  const visibleTemplates: PlacedAreaTemplate[] = [];
+  const hiddenTemplates: PlacedAreaTemplate[] = [];
+  for (const template of templates) {
+    if (template.attachedTokenId && hiddenTokenIds.has(template.attachedTokenId)) {
+      hiddenTemplates.push(template);
+    } else {
+      visibleTemplates.push(template);
+    }
+  }
+  return { visibleTemplates, hiddenTemplates };
+}
+
+/**
+ * Recompõe a cena do Mestre: tokens/templates visíveis seguidos dos ocultos
+ * (sem duplicar ids). Tokens vindos da camada oculta ficam com
+ * `hiddenFromPlayers: true`.
  */
 export function mergeHiddenTokens(
   scene: TacticalScene,
   hiddenTokens: readonly SceneToken[],
+  hiddenTemplates: readonly PlacedAreaTemplate[] = [],
 ): TacticalScene {
-  if (hiddenTokens.length === 0) {
+  if (hiddenTokens.length === 0 && hiddenTemplates.length === 0) {
     return scene;
   }
   const hiddenIds = new Set(hiddenTokens.map((t) => t.id));
+  const hiddenTemplateIds = new Set(hiddenTemplates.map((t) => t.id));
   const visible = scene.tokensState.tokens.filter((t) => !hiddenIds.has(t.id));
+  const visibleTemplates = (scene.tokensState.templates ?? []).filter(
+    (t) => !hiddenTemplateIds.has(t.id),
+  );
   return {
     ...scene,
     tokensState: {
@@ -62,11 +94,12 @@ export function mergeHiddenTokens(
         ...visible,
         ...hiddenTokens.map((t) => ({ ...t, hiddenFromPlayers: true })),
       ],
+      templates: [...visibleTemplates, ...hiddenTemplates],
     },
   };
 }
 
-/** Cena como um jogador deve recebê-la: sem tokens ocultos. */
+/** Cena como um jogador deve recebê-la: sem tokens ocultos nem templates presos a eles. */
 export function projectSceneForPlayers(scene: TacticalScene): TacticalScene {
   const { visibleTokens, hiddenTokens } = splitHiddenTokens(
     scene.tokensState.tokens,
@@ -74,9 +107,17 @@ export function projectSceneForPlayers(scene: TacticalScene): TacticalScene {
   if (hiddenTokens.length === 0) {
     return scene;
   }
+  const { visibleTemplates } = splitHiddenTemplates(
+    scene.tokensState.templates ?? [],
+    new Set(hiddenTokens.map((t) => t.id)),
+  );
   return {
     ...scene,
-    tokensState: { ...scene.tokensState, tokens: visibleTokens },
+    tokensState: {
+      ...scene.tokensState,
+      tokens: visibleTokens,
+      templates: visibleTemplates,
+    },
   };
 }
 

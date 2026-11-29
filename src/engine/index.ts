@@ -179,6 +179,8 @@ export {
   mergeHiddenTokens,
   projectEncounterForPlayers,
   projectSceneForPlayers,
+  splitHiddenTemplates,
   splitHiddenTokens,
   type SplitSceneTokens,
+  type SplitTemplates,
 } from "./secrecy";

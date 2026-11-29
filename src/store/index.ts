@@ -5,6 +5,8 @@ export {
 
 export {
   useRoomStore,
+  type MembershipStatus,
+  type RoomNotice,
   type RoomState,
   type SendRollOptions,
 } from "./useRoomStore";
@@ -25,3 +27,9 @@ export {
   useCombatStore,
   type CombatStoreState,
 } from "./useCombatStore";
+
+export {
+  buildPermissionContext,
+  guardAction,
+  isAllowed,
+} from "./roleGuard";

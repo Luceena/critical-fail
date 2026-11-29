@@ -16,8 +16,11 @@ import {
 } from "@/lib/realtime";
 import {
   deleteSceneFromSupabase,
+  fetchSceneRemote,
+  playerSceneOpRemote,
+  saveGmSceneRemote,
+  setTokenHiddenRemote,
   updateCampaignActiveSceneInSupabase,
-  upsertSceneToSupabase,
 } from "@/lib/supabase";
 import type {
   CampaignCharacter,
@@ -25,6 +28,7 @@ import type {
   FogShapeOperation,
   MapPingEvent,
   PlacedAreaTemplate,
+  PlayerSceneOp,
   SceneBackdropTheme,
   SceneToken,
   TacticalPointFeet,
@@ -41,6 +45,12 @@ import {
   registerRoomSceneSyncHooks,
   useRoomStore,
 } from "./useRoomStore";
+import {
+  currentRole,
+  guardAction,
+  isAllowed,
+  isSupabaseSession,
+} from "./roleGuard";
 
 export type MapTool =
   | "select"
@@ -69,6 +79,19 @@ export interface TemplateDraftConfig {
 export interface CameraFocusRequest {
   pointFeet: TacticalPointFeet;
   tick: number;
+}
+
+/**
+ * Como uma alteração de cena é gravada.
+ * - Mestre: cena inteira via `gm_save_scene` (tokens ocultos na camada do Mestre).
+ * - Jogador no Supabase: só com `playerOp` (RPC `player_scene_op`, validada no servidor).
+ */
+export interface SceneWriteOptions {
+  playerOp?: PlayerSceneOp;
+  /** A ação chamadora já checou a permissão (efeito colateral de ação autorizada). */
+  trusted?: boolean;
+  /** Não grava no Supabase: a ação chamadora usa uma RPC própria. */
+  skipRemote?: boolean;
 }
 
 export interface AttachEmanationOptions {
@@ -117,10 +140,14 @@ export interface SceneStoreState {
 
   // Cenas (Mestre)
   activateScene: (sceneId: string) => void;
-  createScene: (name: string, backdropTheme?: SceneBackdropTheme) => TacticalScene;
+  createScene: (
+    name: string,
+    backdropTheme?: SceneBackdropTheme,
+  ) => TacticalScene | null;
   deleteScene: (sceneId: string) => void;
   updateActiveScene: (
     updater: (scene: TacticalScene) => TacticalScene,
+    options?: SceneWriteOptions,
   ) => TacticalScene | null;
   setSceneMapImage: (mapImageUrl: string | null) => void;
   setSceneBackdropTheme: (theme: SceneBackdropTheme) => void;
@@ -193,6 +220,181 @@ const CLASS_TOKEN_COLORS: Readonly<Record<string, string>> = {
   sorcerer: "#a855f7",
   warlock: "#8b5cf6",
 };
+
+function findActiveScene(
+  scenes: readonly TacticalScene[],
+  activeSceneId: string | null,
+): TacticalScene | undefined {
+  return scenes.find((s) => s.id === activeSceneId);
+}
+
+/** Substitui uma cena na store (e no cache local) mantendo a ordem. */
+function replaceSceneInStore(scene: TacticalScene): void {
+  useSceneStore.setState((state) => {
+    if (!state.scenes.some((s) => s.id === scene.id)) {
+      return state;
+    }
+    const nextScenes = state.scenes.map((s) => (s.id === scene.id ? scene : s));
+    if (state.campaignId) {
+      saveCampaignScenes(state.campaignId, nextScenes);
+    }
+    return { scenes: nextScenes };
+  });
+}
+
+function notify(text: string): void {
+  useRoomStore.getState().pushNotice(text);
+}
+
+/** Relê a cena do servidor depois de uma escrita recusada. */
+function resyncSceneFromServer(sceneId: string): void {
+  const role = currentRole();
+  if (!role) {
+    return;
+  }
+  void fetchSceneRemote(sceneId, role).then((fresh) => {
+    if (fresh) {
+      replaceSceneInStore(fresh);
+    }
+  });
+}
+
+/**
+ * Grava a cena alterada conforme o papel e o modo, e propaga aos pares.
+ * No modo demo, apenas o broadcast (o localStorage já foi salvo).
+ */
+function persistSceneChange(
+  scene: TacticalScene,
+  options: SceneWriteOptions,
+): void {
+  if (!isSupabaseSession() || options.skipRemote) {
+    broadcastSceneUpdateToRoom(scene);
+    return;
+  }
+
+  if (currentRole() === "gm") {
+    void saveGmSceneRemote(scene).then((res) => {
+      if (!res.ok) {
+        notify(res.error);
+        resyncSceneFromServer(scene.id);
+      }
+    });
+    broadcastSceneUpdateToRoom(scene);
+    return;
+  }
+
+  const op = options.playerOp;
+  if (!op) {
+    return;
+  }
+  void playerSceneOpRemote(scene.id, op).then((res) => {
+    if (!res.ok) {
+      notify(res.error);
+      resyncSceneFromServer(scene.id);
+      return;
+    }
+    // O servidor é a fonte da verdade da parte visível da cena.
+    const current = useSceneStore
+      .getState()
+      .scenes.find((s) => s.id === scene.id);
+    if (!current) {
+      return;
+    }
+    const reconciled: TacticalScene = {
+      ...current,
+      tokensState: { ...current.tokensState, ...res.data.tokensState },
+    };
+    replaceSceneInStore(reconciled);
+    broadcastSceneUpdateToRoom(reconciled);
+  });
+}
+
+/**
+ * Grava `campaigns.active_scene_id` e só então avisa os pares: no Supabase o
+ * jogador só consegue ler a cena ativa, então ele busca a cena nova ao receber
+ * o aviso. `pending` é uma escrita que precisa terminar antes (ex.: criar a cena).
+ */
+function commitActiveScene(
+  campaignId: string,
+  sceneId: string,
+  pending?: Promise<unknown>,
+): void {
+  if (!isSupabaseSession()) {
+    void updateCampaignActiveSceneInSupabase(campaignId, sceneId);
+    broadcastSceneActivateToRoom(sceneId);
+    return;
+  }
+  void (pending ?? Promise.resolve())
+    .then(() => updateCampaignActiveSceneInSupabase(campaignId, sceneId))
+    .then(() => broadcastSceneActivateToRoom(sceneId));
+}
+
+/** Jogador no Supabase: busca a cena recém-ativada (a RLS só libera a ativa). */
+function fetchAndActivateScene(sceneId: string): void {
+  const role = currentRole();
+  if (!role) {
+    return;
+  }
+  void fetchSceneRemote(sceneId, role).then((scene) => {
+    if (!scene) {
+      return;
+    }
+    useSceneStore.setState((state) => {
+      if (state.campaignId !== scene.campaignId) {
+        return state;
+      }
+      const nextScenes = state.scenes.some((s) => s.id === scene.id)
+        ? state.scenes.map((s) => (s.id === scene.id ? scene : s))
+        : [...state.scenes, scene];
+      saveCampaignScenes(scene.campaignId, nextScenes);
+      saveCampaignActiveSceneId(scene.campaignId, scene.id);
+      return {
+        scenes: nextScenes,
+        activeSceneId: scene.id,
+        selectedTokenId: null,
+        ephemeralTokenPositions: {},
+      };
+    });
+  });
+}
+
+/**
+ * Mestre no Supabase recebendo a cena de um jogador (que não enxerga os
+ * tokens ocultos): mantém os ocultos locais que não vieram no payload.
+ */
+function preserveLocalHiddenTokens(
+  incoming: TacticalScene,
+  local: TacticalScene | undefined,
+): TacticalScene {
+  if (!local) {
+    return incoming;
+  }
+  const incomingIds = new Set(incoming.tokensState.tokens.map((t) => t.id));
+  const missingHidden = local.tokensState.tokens.filter(
+    (t) => t.hiddenFromPlayers && !incomingIds.has(t.id),
+  );
+  if (missingHidden.length === 0) {
+    return incoming;
+  }
+  // Templates presos a esses tokens também não vêm na cena do jogador.
+  const missingHiddenIds = new Set(missingHidden.map((t) => t.id));
+  const incomingTemplates = incoming.tokensState.templates ?? [];
+  const incomingTemplateIds = new Set(incomingTemplates.map((t) => t.id));
+  const missingTemplates = (local.tokensState.templates ?? []).filter(
+    (tpl) =>
+      tpl.attachedTokenId &&
+      missingHiddenIds.has(tpl.attachedTokenId) &&
+      !incomingTemplateIds.has(tpl.id),
+  );
+  return {
+    ...incoming,
+    tokensState: {
+      ...incoming.tokensState,
+      tokens: [...incoming.tokensState.tokens, ...missingHidden],
+      templates: [...incomingTemplates, ...missingTemplates],
+    },
+  };
+}
 
 export const useSceneStore = create<SceneStoreState>((set, get) => ({
   campaignId: null,
@@ -323,6 +525,9 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     if (!campaignId || !scenes.some((s) => s.id === sceneId)) {
       return;
     }
+    if (!guardAction({ kind: "manage_scene" })) {
+      return;
+    }
     saveCampaignActiveSceneId(campaignId, sceneId);
     set({
       activeSceneId: sceneId,
@@ -330,11 +535,13 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       pendingSpellAreaPrompt: null,
       ephemeralTokenPositions: {},
     });
-    void updateCampaignActiveSceneInSupabase(campaignId, sceneId);
-    broadcastSceneActivateToRoom(sceneId);
+    commitActiveScene(campaignId, sceneId);
   },
 
   createScene: (name: string, backdropTheme = "crypt") => {
+    if (!guardAction({ kind: "manage_scene" })) {
+      return null;
+    }
     const { campaignId, scenes } = get();
     const targetCampaign = campaignId ?? "mesa-demo-55e";
 
@@ -371,16 +578,28 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       activeSceneId: created.id,
       selectedTokenId: null,
     });
-    void upsertSceneToSupabase(created);
-    void updateCampaignActiveSceneInSupabase(targetCampaign, created.id);
-    broadcastSceneUpdateToRoom(created);
-    broadcastSceneActivateToRoom(created.id);
+    if (isSupabaseSession()) {
+      // A cena precisa existir no banco antes de virar a ativa
+      const saved = saveGmSceneRemote(created).then((res) => {
+        if (!res.ok) {
+          notify(res.error);
+        }
+      });
+      broadcastSceneUpdateToRoom(created);
+      commitActiveScene(targetCampaign, created.id, saved);
+    } else {
+      persistSceneChange(created, {});
+      commitActiveScene(targetCampaign, created.id);
+    }
     return created;
   },
 
   deleteScene: (sceneId: string) => {
     const { campaignId, scenes, activeSceneId } = get();
     if (!campaignId || scenes.length <= 1) {
+      return;
+    }
+    if (!guardAction({ kind: "manage_scene" })) {
       return;
     }
     const nextScenes = scenes.filter((s) => s.id !== sceneId);
@@ -393,13 +612,25 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     }
     set({ scenes: nextScenes, activeSceneId: nextActive });
     void deleteSceneFromSupabase(sceneId);
-    void updateCampaignActiveSceneInSupabase(campaignId, nextActive);
     broadcastSceneDeleteToRoom(sceneId);
+    if (nextActive && nextActive !== activeSceneId) {
+      commitActiveScene(campaignId, nextActive);
+    } else if (!nextActive) {
+      void updateCampaignActiveSceneInSupabase(campaignId, null);
+    }
   },
 
-  updateActiveScene: (updater) => {
+  updateActiveScene: (updater, options = {}) => {
     const { campaignId, scenes, activeSceneId } = get();
     if (!campaignId || !activeSceneId) {
+      return null;
+    }
+    // Sem operação de jogador nem autorização prévia, editar a cena é do Mestre.
+    if (
+      !options.trusted &&
+      !options.playerOp &&
+      !guardAction({ kind: "manage_scene" })
+    ) {
       return null;
     }
 
@@ -418,8 +649,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
 
     saveCampaignScenes(campaignId, nextScenes);
     set({ scenes: nextScenes });
-    void upsertSceneToSupabase(updatedScene);
-    broadcastSceneUpdateToRoom(updatedScene);
+    persistSceneChange(updatedScene, options);
     return updatedScene;
   },
 
@@ -473,43 +703,49 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       return existing;
     }
 
+    if (
+      !guardAction({ kind: "edit_character", characterId: character.id })
+    ) {
+      return null;
+    }
+
     let createdToken: SceneToken | null = null;
     const self = useRoomStore.getState().self;
+    const existingCount = currentScene.tokensState.tokens.length;
+    const defaultPos = position ?? {
+      xFeet: 20 + (existingCount % 5) * 5,
+      yFeet: 25 + Math.floor(existingCount / 5) * 5,
+    };
+    const newToken: SceneToken = {
+      id: crypto.randomUUID(),
+      characterId: character.id,
+      name: character.sheet.name,
+      position: snapFeetToGrid(defaultPos, 5),
+      sizeFeet: 5,
+      hpCurrent: character.sheet.hpCurrent,
+      hpMax: character.sheet.hpMax,
+      hpTemp: character.sheet.hpTemp,
+      exhaustion: character.sheet.exhaustion,
+      heroicInspiration: character.sheet.heroicInspiration,
+      isConcentrating: character.sheet.isConcentrating,
+      disposition: "ally",
+      color: CLASS_TOKEN_COLORS[character.sheet.classKey] ?? "#f59e0b",
+      ownerMemberId: character.ownerMemberId ?? self?.memberId ?? null,
+    };
 
-    get().updateActiveScene((scene) => {
-      const existingCount = scene.tokensState.tokens.length;
-      const defaultPos = position ?? {
-        xFeet: 20 + (existingCount % 5) * 5,
-        yFeet: 25 + Math.floor(existingCount / 5) * 5,
-      };
-
-      const newToken: SceneToken = {
-        id: crypto.randomUUID(),
-        characterId: character.id,
-        name: character.sheet.name,
-        position: snapFeetToGrid(defaultPos, 5),
-        sizeFeet: 5,
-        hpCurrent: character.sheet.hpCurrent,
-        hpMax: character.sheet.hpMax,
-        hpTemp: character.sheet.hpTemp,
-        exhaustion: character.sheet.exhaustion,
-        heroicInspiration: character.sheet.heroicInspiration,
-        isConcentrating: character.sheet.isConcentrating,
-        disposition: "ally",
-        color: CLASS_TOKEN_COLORS[character.sheet.classKey] ?? "#f59e0b",
-        ownerMemberId: character.ownerMemberId ?? self?.memberId ?? null,
-      };
-
-      createdToken = newToken;
-
-      return {
-        ...scene,
-        tokensState: {
-          ...scene.tokensState,
-          tokens: [...scene.tokensState.tokens, newToken],
-        },
-      };
-    });
+    get().updateActiveScene(
+      (scene) => {
+        createdToken = newToken;
+        return {
+          ...scene,
+          tokensState: {
+            ...scene.tokensState,
+            tokens: [...scene.tokensState.tokens, newToken],
+          },
+        };
+      },
+      { trusted: true, playerOp: { kind: "add_own_token", token: newToken } },
+    );
 
     if (createdToken) {
       const placed: SceneToken = createdToken;
@@ -526,6 +762,9 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 
   addCustomToken: (params) => {
+    if (!guardAction({ kind: "spawn_token" })) {
+      return;
+    }
     const validSize = normalizeTokenSizeFeet(params.sizeFeet);
     get().updateActiveScene((scene) => {
       const defaultPos = params.position ?? { xFeet: 45, yFeet: 30 };
@@ -557,8 +796,15 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 
   previewTokenDrag: (tokenId, positionFeet) => {
-    const { activeSceneId } = get();
+    const { activeSceneId, scenes } = get();
     if (!activeSceneId) {
+      return;
+    }
+    const tok = findActiveScene(scenes, activeSceneId)?.tokensState.tokens.find(
+      (t) => t.id === tokenId,
+    );
+    // Sem aviso aqui (dispara a cada ~60ms); o commit avisa se negado.
+    if (!tok || !isAllowed({ kind: "move_token", token: tok })) {
       return;
     }
     set((state) => ({
@@ -579,20 +825,33 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       return { ephemeralTokenPositions: nextEphemeral };
     });
 
-    get().updateActiveScene((scene) => {
+    const { scenes, activeSceneId } = get();
+    const movingToken = findActiveScene(
+      scenes,
+      activeSceneId,
+    )?.tokensState.tokens.find((t) => t.id === tokenId);
+    if (
+      !movingToken ||
+      !guardAction({ kind: "move_token", token: movingToken })
+    ) {
+      return;
+    }
+    const finalPosition = freeMoveAlt
+      ? {
+          xFeet: Number(rawPositionFeet.xFeet.toFixed(2)),
+          yFeet: Number(rawPositionFeet.yFeet.toFixed(2)),
+        }
+      : snapFeetToGrid(rawPositionFeet, movingToken.sizeFeet);
+
+    get().updateActiveScene(
+      (scene) => {
       const nextTokens = scene.tokensState.tokens.map((tok) => {
         if (tok.id !== tokenId) {
           return tok;
         }
-        const finalPos = freeMoveAlt
-          ? {
-              xFeet: Number(rawPositionFeet.xFeet.toFixed(2)),
-              yFeet: Number(rawPositionFeet.yFeet.toFixed(2)),
-            }
-          : snapFeetToGrid(rawPositionFeet, tok.sizeFeet);
         return {
           ...tok,
-          position: finalPos,
+          position: finalPosition,
         };
       });
 
@@ -619,24 +878,64 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
           templates: nextTemplates,
         },
       };
-    });
+      },
+      {
+        trusted: true,
+        playerOp: {
+          kind: "move_token",
+          tokenId,
+          xFeet: finalPosition.xFeet,
+          yFeet: finalPosition.yFeet,
+        },
+      },
+    );
   },
 
   toggleTokenHidden: (tokenId) => {
-    get().updateActiveScene((scene) => ({
-      ...scene,
-      tokensState: {
-        ...scene.tokensState,
-        tokens: scene.tokensState.tokens.map((tok) =>
-          tok.id === tokenId
-            ? { ...tok, hiddenFromPlayers: !tok.hiddenFromPlayers }
-            : tok,
-        ),
-      },
-    }));
+    if (!guardAction({ kind: "toggle_token_hidden" })) {
+      return;
+    }
+    const { scenes, activeSceneId } = get();
+    const target = findActiveScene(scenes, activeSceneId)?.tokensState.tokens.find(
+      (t) => t.id === tokenId,
+    );
+    if (!target || !activeSceneId) {
+      return;
+    }
+    const nextHidden = !target.hiddenFromPlayers;
+    const updated = get().updateActiveScene(
+      (scene) => ({
+        ...scene,
+        tokensState: {
+          ...scene.tokensState,
+          tokens: scene.tokensState.tokens.map((tok) =>
+            tok.id === tokenId ? { ...tok, hiddenFromPlayers: nextHidden } : tok,
+          ),
+        },
+      }),
+      // Grava via RPC atômica (scenes + scene_gm_layers) em vez da cena inteira.
+      { trusted: true, skipRemote: true },
+    );
+    if (updated && isSupabaseSession()) {
+      void setTokenHiddenRemote(activeSceneId, tokenId, nextHidden).then(
+        (res) => {
+          if (!res.ok) {
+            notify(res.error);
+            resyncSceneFromServer(activeSceneId);
+          }
+        },
+      );
+    }
   },
 
   removeToken: (tokenId) => {
+    const { scenes, activeSceneId } = get();
+    const target = findActiveScene(scenes, activeSceneId)?.tokensState.tokens.find(
+      (t) => t.id === tokenId,
+    );
+    if (!target || !guardAction({ kind: "remove_token", token: target })) {
+      return;
+    }
     set((state) => ({
       selectedTokenId:
         state.selectedTokenId === tokenId ? null : state.selectedTokenId,
@@ -650,7 +949,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
           (tpl) => tpl.attachedTokenId !== tokenId,
         ),
       },
-    }));
+    }), { trusted: true });
   },
 
   emitLocalRulerMove: (ruler) => {
@@ -708,26 +1007,43 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
           : null,
       casterCharacterId: casterId,
       concentrationLinked: isConc,
+      placedByMemberId: useRoomStore.getState().self?.memberId ?? null,
     };
 
-    get().updateActiveScene((scene) => {
-      const baseTemplates = (scene.tokensState.templates ?? []).filter(
-        (existing) =>
-          !(
-            isConc &&
-            casterId &&
-            existing.casterCharacterId === casterId &&
-            existing.concentrationLinked
-          ),
-      );
-      return {
-        ...scene,
-        tokensState: {
-          ...scene.tokensState,
-          templates: [...baseTemplates, tpl],
-        },
-      };
-    });
+    if (!guardAction({ kind: "place_template", casterCharacterId: casterId })) {
+      return;
+    }
+    if (tpl.attachedTokenId) {
+      const anchor = findActiveScene(
+        get().scenes,
+        get().activeSceneId,
+      )?.tokensState.tokens.find((t) => t.id === tpl.attachedTokenId);
+      if (!anchor || !guardAction({ kind: "move_token", token: anchor })) {
+        return;
+      }
+    }
+
+    get().updateActiveScene(
+      (scene) => {
+        const baseTemplates = (scene.tokensState.templates ?? []).filter(
+          (existing) =>
+            !(
+              isConc &&
+              casterId &&
+              existing.casterCharacterId === casterId &&
+              existing.concentrationLinked
+            ),
+        );
+        return {
+          ...scene,
+          tokensState: {
+            ...scene.tokensState,
+            templates: [...baseTemplates, tpl],
+          },
+        };
+      },
+      { trusted: true, playerOp: { kind: "place_template", template: tpl } },
+    );
 
     if (pendingSpellAreaPrompt) {
       set((state) => ({
@@ -749,17 +1065,41 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     color = "#f59e0b",
     options = {},
   ) => {
+    const anchor = findActiveScene(
+      get().scenes,
+      get().activeSceneId,
+    )?.tokensState.tokens.find((t) => t.id === tokenId);
+    if (!anchor) {
+      return;
+    }
+    const casterId = options.casterCharacterId ?? anchor.characterId ?? null;
+    if (
+      !guardAction({ kind: "place_template", casterCharacterId: casterId }) ||
+      !guardAction({ kind: "move_token", token: anchor })
+    ) {
+      return;
+    }
+    const isConc = Boolean(options.concentrationLinked);
+    const shouldDedupe = Boolean(options.replaceCasterConcentration || isConc);
+    const tpl: PlacedAreaTemplate = {
+      id: crypto.randomUUID(),
+      kind: "Emanation",
+      label,
+      color,
+      originFeet: getTokenCenterFeet(anchor.position, anchor.sizeFeet),
+      sizeFeet: Math.max(5, radiusFeet),
+      rotationDeg: 0,
+      attachedTokenId: tokenId,
+      casterCharacterId: casterId,
+      concentrationLinked: isConc,
+      placedByMemberId: useRoomStore.getState().self?.memberId ?? null,
+    };
+
     get().updateActiveScene((scene) => {
       const tok = scene.tokensState.tokens.find((t) => t.id === tokenId);
       if (!tok) {
         return scene;
       }
-
-      const casterId = options.casterCharacterId ?? tok.characterId ?? null;
-      const isConc = Boolean(options.concentrationLinked);
-      const shouldDedupe = Boolean(
-        options.replaceCasterConcentration || isConc,
-      );
 
       const filteredExisting = (scene.tokensState.templates ?? []).filter(
         (existing) => {
@@ -783,29 +1123,41 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
         },
       );
 
-      const tpl: PlacedAreaTemplate = {
-        id: crypto.randomUUID(),
-        kind: "Emanation",
-        label,
-        color,
-        originFeet: getTokenCenterFeet(tok.position, tok.sizeFeet),
-        sizeFeet: Math.max(5, radiusFeet),
-        rotationDeg: 0,
-        attachedTokenId: tokenId,
-        casterCharacterId: casterId,
-        concentrationLinked: isConc,
-      };
       return {
         ...scene,
         tokensState: {
           ...scene.tokensState,
-          templates: [...filteredExisting, tpl],
+          templates: [
+            ...filteredExisting,
+            { ...tpl, originFeet: getTokenCenterFeet(tok.position, tok.sizeFeet) },
+          ],
         },
       };
+    }, {
+      trusted: true,
+      playerOp: {
+        kind: "place_template",
+        template: tpl,
+        replaceExisting: shouldDedupe,
+      },
     });
   },
 
   removeAreaTemplate: (templateId) => {
+    const existing = (
+      findActiveScene(get().scenes, get().activeSceneId)?.tokensState
+        .templates ?? []
+    ).find((t) => t.id === templateId);
+    if (
+      !existing ||
+      !guardAction({
+        kind: "remove_template",
+        casterCharacterId: existing.casterCharacterId ?? null,
+        placedByMemberId: existing.placedByMemberId ?? null,
+      })
+    ) {
+      return;
+    }
     get().updateActiveScene((scene) => ({
       ...scene,
       tokensState: {
@@ -814,7 +1166,10 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
           (t) => t.id !== templateId,
         ),
       },
-    }));
+    }), {
+      trusted: true,
+      playerOp: { kind: "remove_own_template", templateId },
+    });
   },
 
   syncCharacterConcentrationOnScene: (characterId, isConcentrating) => {
@@ -853,6 +1208,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       return;
     }
 
+    // Efeito colateral de uma alteração de ficha já autorizada (dono ou Mestre).
     get().updateActiveScene((scene) => {
       const localCharTokenIds = new Set(
         scene.tokensState.tokens
@@ -885,10 +1241,20 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
           templates: nextTemplates,
         },
       };
+    }, {
+      trusted: true,
+      playerOp: {
+        kind: "set_own_concentration",
+        characterId,
+        isConcentrating,
+      },
     });
   },
 
   setFogEnabled: (enabled) => {
+    if (!guardAction({ kind: "edit_fog" })) {
+      return;
+    }
     get().updateActiveScene((scene) => ({
       ...scene,
       fogState: {
@@ -901,6 +1267,9 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 
   coverAllFog: () => {
+    if (!guardAction({ kind: "edit_fog" })) {
+      return;
+    }
     get().updateActiveScene((scene) => ({
       ...scene,
       fogState: {
@@ -913,6 +1282,9 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 
   revealAllFog: () => {
+    if (!guardAction({ kind: "edit_fog" })) {
+      return;
+    }
     get().updateActiveScene((scene) => ({
       ...scene,
       fogState: {
@@ -925,6 +1297,9 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 
   appendFogOperation: (operation) => {
+    if (!guardAction({ kind: "edit_fog" })) {
+      return;
+    }
     get().updateActiveScene((scene) => ({
       ...scene,
       fogState: {
@@ -975,11 +1350,18 @@ registerRoomSceneSyncHooks({
       return { pings: [...state.pings, ping] };
     });
   },
-  onRemoteSceneUpdate: (incomingScene) => {
+  onRemoteSceneUpdate: (rawIncoming) => {
     useSceneStore.setState((state) => {
-      if (state.campaignId !== incomingScene.campaignId) {
+      if (state.campaignId !== rawIncoming.campaignId) {
         return state;
       }
+      const incomingScene =
+        isSupabaseSession() && currentRole() === "gm"
+          ? preserveLocalHiddenTokens(
+              rawIncoming,
+              state.scenes.find((s) => s.id === rawIncoming.id),
+            )
+          : rawIncoming;
       const exists = state.scenes.some((s) => s.id === incomingScene.id);
       const nextScenes = exists
         ? state.scenes.map((s) =>
@@ -998,6 +1380,11 @@ registerRoomSceneSyncHooks({
     });
   },
   onRemoteSceneActivate: (sceneId) => {
+    const known = useSceneStore.getState().scenes.some((s) => s.id === sceneId);
+    if (!known && isSupabaseSession()) {
+      fetchAndActivateScene(sceneId);
+      return;
+    }
     useSceneStore.setState((state) => {
       if (!state.campaignId || !state.scenes.some((s) => s.id === sceneId)) {
         return state;

@@ -37,6 +37,7 @@ import {
 } from "@/lib/ui/color";
 import { useCanvasFonts } from "@/lib/ui/useCanvasFonts";
 import {
+  isAllowed,
   useCharacterStore,
   useCombatStore,
   usePreferencesStore,
@@ -1269,7 +1270,7 @@ export default function TacticalMapStageInner({
             const canDrag =
               activeTool === "select" &&
               !spacePressed &&
-              (viewerRole === "gm" || tok.disposition === "ally");
+              isAllowed({ kind: "move_token", token: tok });
 
             const frameColor = dispositionFrameColor(tok.disposition);
             const discColor = temperColor(tok.color);

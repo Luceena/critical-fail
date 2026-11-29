@@ -159,3 +159,28 @@ export {
 
 
 
+
+export {
+  GM_ONLY_DENIED_MESSAGE,
+  NOT_OWNER_DENIED_MESSAGE,
+  canPerform,
+  checkPermission,
+  collectOwnedCharacterIds,
+  ownsToken,
+  type PermissionAction,
+  type PermissionActionKind,
+  type PermissionContext,
+  type PermissionDecision,
+  type TokenPermissionRef,
+} from "./permissions";
+
+export {
+  isTokenHidden,
+  mergeHiddenTokens,
+  projectEncounterForPlayers,
+  projectSceneForPlayers,
+  splitHiddenTemplates,
+  splitHiddenTokens,
+  type SplitSceneTokens,
+  type SplitTemplates,
+} from "./secrecy";

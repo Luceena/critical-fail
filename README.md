@@ -44,10 +44,11 @@ npm run dev
 Para sincronizar mesas entre jogadores remotos pela internet:
 
 1. Crie um projeto gratuito em [https://supabase.com](https://supabase.com).
-2. No menu lateral do Supabase, abra **SQL Editor -> New Query**, cole o conteúdo de [`supabase/init.sql`](./supabase/init.sql) e clique em **Run**.
-   - Isso criará as tabelas (`campaigns`, `campaign_members`, `characters`, `scenes`, `roll_logs`) e o bucket público `vtt-media` limitado a arquivos `image/webp`.
-3. Em **Project Settings -> API**, copie a **Project URL** e a chave pública **`anon` / `public`**.
-4. Crie um arquivo `.env.local` na raiz do projeto (baseado no [`.env.example`](./.env.example)):
+2. Em **Authentication -> Sign In / Providers**, ative **Allow anonymous sign-ins** (o papel Mestre/Jogador é vinculado ao usuário anônimo).
+3. No **SQL Editor**, rode **em ordem** os arquivos de [`supabase/migrations/`](./supabase/migrations/). Detalhes, captcha e avisos em [`supabase/README.md`](./supabase/README.md).
+   - Isso cria as tabelas, as políticas RLS por papel, as RPCs e o bucket público `vtt-media` limitado a arquivos `image/webp`.
+4. Em **Project Settings -> API**, copie a **Project URL** e a chave pública **`anon` / `public`**.
+5. Crie um arquivo `.env.local` na raiz do projeto (baseado no [`.env.example`](./.env.example)):
 
 ```env
 NEXT_PUBLIC_SUPABASE_URL="https://SEU-PROJETO.supabase.co"

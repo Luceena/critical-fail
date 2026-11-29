@@ -1,10 +1,13 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   integer,
   jsonb,
   pgTable,
   text,
   timestamp,
+  unique,
+  uuid,
 } from "drizzle-orm/pg-core";
 import type {
   CharacterSheetData,
@@ -15,6 +18,7 @@ import type {
   MemberRole,
   RollLogPayload,
   RollVisibility,
+  SceneToken,
   TokensStateData,
 } from "@/types";
 
@@ -33,7 +37,9 @@ export const campaigns = pgTable("campaigns", {
     .notNull()
     .default("ft"),
   activeSceneId: text("active_scene_id"),
+  /** Projeção para jogadores (sem combatentes ocultos). Completo em `campaign_gm_private`. */
   encounterState: jsonb("encounter_state").$type<CombatEncounterState>(),
+  isDemo: boolean("is_demo").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true })
     .defaultNow()
     .notNull(),
@@ -41,21 +47,27 @@ export const campaigns = pgTable("campaigns", {
 
 /**
  * Tabela `campaign_members` — Participantes registrados na campanha (Mestre e Jogadores).
+ * `user_id` referencia `auth.users` (Anonymous Sign-in); o papel só muda via RPC `set_member_role`.
  */
-export const campaignMembers = pgTable("campaign_members", {
-  id: text("id")
-    .default(sql`gen_random_uuid()::text`)
-    .primaryKey(),
-  campaignId: text("campaign_id")
-    .notNull()
-    .references(() => campaigns.id, { onDelete: "cascade" }),
-  displayName: text("display_name").notNull(),
-  role: text("role").$type<MemberRole>().notNull().default("player"),
-  color: text("color").notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true })
-    .defaultNow()
-    .notNull(),
-});
+export const campaignMembers = pgTable(
+  "campaign_members",
+  {
+    id: text("id")
+      .default(sql`gen_random_uuid()::text`)
+      .primaryKey(),
+    campaignId: text("campaign_id")
+      .notNull()
+      .references(() => campaigns.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull(),
+    displayName: text("display_name").notNull(),
+    role: text("role").$type<MemberRole>().notNull().default("player"),
+    color: text("color").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [unique().on(table.campaignId, table.userId)],
+);
 
 /**
  * Tabela `characters` — Fichas de personagens e criaturas (D&D 5.5e) em JSONB tipado.
@@ -91,7 +103,33 @@ export const scenes = pgTable("scenes", {
   gridOffsetX: integer("grid_offset_x").notNull().default(0),
   gridOffsetY: integer("grid_offset_y").notNull().default(0),
   fogState: jsonb("fog_state").$type<FogStateData>().notNull(),
+  /** Apenas tokens visíveis a jogadores; ocultos ficam em `scene_gm_layers`. */
   tokensState: jsonb("tokens_state").$type<TokensStateData>().notNull(),
+});
+
+/**
+ * Tabela `scene_gm_layers` — Tokens com `hiddenFromPlayers` (legível só pelo Mestre).
+ */
+export const sceneGmLayers = pgTable("scene_gm_layers", {
+  sceneId: text("scene_id")
+    .primaryKey()
+    .references(() => scenes.id, { onDelete: "cascade" }),
+  campaignId: text("campaign_id")
+    .notNull()
+    .references(() => campaigns.id, { onDelete: "cascade" }),
+  hiddenTokens: jsonb("hidden_tokens").$type<SceneToken[]>().notNull(),
+});
+
+/**
+ * Tabela `campaign_gm_private` — Estado privado do Mestre (encontro completo).
+ */
+export const campaignGmPrivate = pgTable("campaign_gm_private", {
+  campaignId: text("campaign_id")
+    .primaryKey()
+    .references(() => campaigns.id, { onDelete: "cascade" }),
+  encounterFull: jsonb("encounter_full")
+    .$type<CombatEncounterState>()
+    .notNull(),
 });
 
 /**
@@ -104,6 +142,10 @@ export const rollLogs = pgTable("roll_logs", {
   campaignId: text("campaign_id")
     .notNull()
     .references(() => campaigns.id, { onDelete: "cascade" }),
+  authorMemberId: text("author_member_id").references(
+    () => campaignMembers.id,
+    { onDelete: "set null" },
+  ),
   authorName: text("author_name").notNull(),
   authorRole: text("author_role").$type<MemberRole>().notNull(),
   visibility: text("visibility")
@@ -127,3 +169,5 @@ export type SceneRecord = typeof scenes.$inferSelect;
 export type NewSceneRecord = typeof scenes.$inferInsert;
 export type RollLogRecord = typeof rollLogs.$inferSelect;
 export type NewRollLogRecord = typeof rollLogs.$inferInsert;
+export type SceneGmLayerRecord = typeof sceneGmLayers.$inferSelect;
+export type CampaignGmPrivateRecord = typeof campaignGmPrivate.$inferSelect;

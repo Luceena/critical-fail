@@ -10,6 +10,8 @@ describe("Fase 5.5 — Automação de Tokens, Emanation/Concentração e Iniciat
 
   beforeEach(() => {
     useRoomStore.getState().joinRoom(campaignId);
+    // Os cenários abaixo montam cenas e encontros: ações de Mestre.
+    useRoomStore.getState().setDemoRole("gm");
     useCharacterStore.getState().initCampaignCharacters(campaignId);
     useSceneStore.getState().initCampaignScenes(campaignId);
     useCombatStore.getState().initCampaignCombat(campaignId);
@@ -17,7 +19,7 @@ describe("Fase 5.5 — Automação de Tokens, Emanation/Concentração e Iniciat
 
   it("evita duplicatas em addTokenFromCharacter selecionando o token existente na cena ativa", () => {
     // Cria uma cena vazia para testar inserção limpa
-    const blankScene = useSceneStore.getState().createScene("Arena Vazia");
+    const blankScene = useSceneStore.getState().createScene("Arena Vazia")!;
     expect(blankScene.tokensState.tokens).toHaveLength(0);
 
     const fighter = useCharacterStore
@@ -39,7 +41,7 @@ describe("Fase 5.5 — Automação de Tokens, Emanation/Concentração e Iniciat
   });
 
   it("cria token automaticamente ao conjurar Emanation, não empilha duplicatas e remove ao perder Concentração", () => {
-    const arena = useSceneStore.getState().createScene("Santuário Solar");
+    const arena = useSceneStore.getState().createScene("Santuário Solar")!;
     const cleric = useCharacterStore
       .getState()
       .characters.find((c) => c.sheet.classKey === "cleric")!;
@@ -116,7 +118,7 @@ describe("Fase 5.5 — Automação de Tokens, Emanation/Concentração e Iniciat
   });
 
   it("arma automaticamente a ferramenta template para Bola de Fogo (Sphere) e Mãos Flamejantes (Cone)", () => {
-    const arena = useSceneStore.getState().createScene("Pátio Arcano");
+    const arena = useSceneStore.getState().createScene("Pátio Arcano")!;
     const wizard = useCharacterStore
       .getState()
       .characters.find((c) => c.sheet.classKey === "wizard")!;

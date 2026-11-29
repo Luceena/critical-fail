@@ -410,7 +410,7 @@ export function projectEncounterForViewer(
   );
   const activeIsHidden = currentActive
     ? isCombatantHidden(currentActive)
-    : false;
+    : Boolean(encounter.hiddenTurnActive);
 
   return {
     active: true,

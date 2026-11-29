@@ -9,6 +9,7 @@ import {
 import {
   PARTICIPANT_PALETTE,
   connectRoomTransport,
+  createKeyedDebouncer,
   ensureCampaignSummary,
   getOrCreateTabParticipant,
   loadCampaignLogs,
@@ -20,7 +21,10 @@ import {
 import {
   ensureAnonymousSession,
   fetchCampaignMembersRemote,
+  fetchCharacterRemote,
   fetchGmEncounterRemote,
+  fetchPlayerEncounterRemote,
+  fetchRoomLogRemote,
   fetchSceneRemote,
   getMyMembershipRemote,
   getRuntimeMode,
@@ -92,6 +96,8 @@ export interface RoomSceneSyncHooks {
   ) => void;
   onRemoteMapPing: (sceneId: string, ping: MapPingEvent) => void;
   onRemoteSceneUpdate: (scene: TacticalScene) => void;
+  /** Cena relida do banco (já projetada pela RLS / recomposta para o Mestre). */
+  onServerSceneRefresh?: (scene: TacticalScene) => void;
   onRemoteSceneActivate: (sceneId: string) => void;
   onRemoteSceneDelete: (sceneId: string) => void;
   getScenesSnapshot?: () => {
@@ -143,6 +149,26 @@ export function resetMembersRefreshState(): void {
   cancelScheduledMembersRefresh();
   presenceAlreadyChecked.clear();
 }
+/**
+ * Debounce curto da releitura disparada por notificações do Realtime
+ * (`log:changed`, `scene:changed`...), por chave de dado.
+ */
+export const REFETCH_DEBOUNCE_MS = 150;
+const refetchDebouncer = createKeyedDebouncer(REFETCH_DEBOUNCE_MS);
+
+/** Cancela releituras pendentes (troca de sala / testes). */
+export function resetRefetchState(): void {
+  refetchDebouncer.cancelAll();
+}
+
+/** Insere ou substitui uma entrada do log, mantendo a ordem cronológica. */
+function mergeLogEntry(logs: RoomLogEntry[], entry: RoomLogEntry): RoomLogEntry[] {
+  if (logs.some((item) => item.id === entry.id)) {
+    return logs.map((item) => (item.id === entry.id ? entry : item));
+  }
+  return [...logs, entry].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
 let characterSyncHooks: RoomCharacterSyncHooks | null = null;
 let sceneSyncHooks: RoomSceneSyncHooks | null = null;
 let combatSyncHooks: RoomCombatSyncHooks | null = null;
@@ -303,6 +329,39 @@ function participantFromMember(
   };
 }
 
+/**
+ * Publica uma entrada nova do log.
+ * - Demo: aparece na hora e vai com o payload completo pelo BroadcastChannel.
+ * - Supabase: grava primeiro; o cartão do autor aparece a partir do retorno
+ *   do insert (sem depender do broadcast, inclusive em `blind`/`gm_only`) e
+ *   só então os pares são notificados com o id.
+ */
+function publishLogEntry(entry: RoomLogEntry, logs: RoomLogEntry[]): void {
+  const store = useRoomStore;
+  if (store.getState().runtimeMode !== "supabase") {
+    const nextLogs = [...logs, entry];
+    saveCampaignLogs(entry.campaignId, nextLogs);
+    store.setState({ logs: nextLogs });
+    activeTransport?.broadcastLogAppend(entry);
+    return;
+  }
+  void insertRollLogToSupabase(entry).then((res) => {
+    if (!res.ok) {
+      store.getState().pushNotice(res.error);
+      return;
+    }
+    if (store.getState().campaign?.id !== entry.campaignId) {
+      return;
+    }
+    store.setState((state) => {
+      const nextLogs = mergeLogEntry(state.logs, entry);
+      saveCampaignLogs(entry.campaignId, nextLogs);
+      return { logs: nextLogs };
+    });
+    activeTransport?.broadcastLogAppend(entry);
+  });
+}
+
 export const useRoomStore = create<RoomState>((set, get) => ({
   campaign: null,
   self: null,
@@ -322,6 +381,7 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     const runtimeMode = getRuntimeMode();
     let disposed = false;
     resetMembersRefreshState();
+    resetRefetchState();
 
     const applySnapshotToStores = (
       snapshot: RoomStateSnapshot,
@@ -383,26 +443,75 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       );
     };
 
-    // Mestre no Supabase: relê do banco o encontro completo e a cena ativa
-    // (escritas de jogadores via RPC não carregam os segredos no broadcast).
-    const refreshGmStateFromServer = () => {
-      const state = get();
-      if (state.runtimeMode !== "supabase" || state.self?.role !== "gm") {
-        return;
-      }
-      void fetchGmEncounterRemote(campaignId).then((encounter) => {
-        if (!disposed && encounter) {
-          combatSyncHooks?.onRemoteCombatUpdate(encounter);
-        }
+    const currentRoleNow = (): MemberRole | null => get().self?.role ?? null;
+
+    /** Notificação de log: relê UMA entrada com a projeção do servidor. */
+    const refetchLog = (logId: string) => {
+      refetchDebouncer.schedule(`log:${logId}`, () => {
+        void fetchRoomLogRemote(logId).then((entry) => {
+          if (disposed || !entry || entry.campaignId !== campaignId) {
+            return;
+          }
+          set((state) => {
+            const updated = mergeLogEntry(state.logs, entry);
+            saveCampaignLogs(campaignId, updated);
+            return { logs: updated };
+          });
+        });
       });
-      const activeSceneId = sceneSyncHooks?.getScenesSnapshot?.().activeSceneId;
-      if (activeSceneId) {
-        void fetchSceneRemote(activeSceneId, "gm").then((scene) => {
-          if (!disposed && scene) {
+    };
+
+    /** Ficha alterada ou apagada: relê; se sumiu, remove. */
+    const refetchCharacter = (characterId: string) => {
+      refetchDebouncer.schedule(`character:${characterId}`, () => {
+        void fetchCharacterRemote(characterId).then((res) => {
+          if (disposed || !res.ok) {
+            return;
+          }
+          if (res.data) {
+            if (res.data.campaignId === campaignId) {
+              characterSyncHooks?.onRemoteCharacterUpsert(res.data);
+            }
+          } else {
+            characterSyncHooks?.onRemoteCharacterDelete(characterId);
+          }
+        });
+      });
+    };
+
+    /** Cena alterada: relê pela RLS (o Mestre recebe com a camada oculta). */
+    const refetchScene = (sceneId: string) => {
+      refetchDebouncer.schedule(`scene:${sceneId}`, () => {
+        const role = currentRoleNow();
+        if (!role) {
+          return;
+        }
+        void fetchSceneRemote(sceneId, role).then((scene) => {
+          if (disposed || !scene || scene.campaignId !== campaignId) {
+            return;
+          }
+          if (sceneSyncHooks?.onServerSceneRefresh) {
+            sceneSyncHooks.onServerSceneRefresh(scene);
+          } else {
             sceneSyncHooks?.onRemoteSceneUpdate(scene);
           }
         });
-      }
+      });
+    };
+
+    /** Encontro: o Mestre relê `campaign_gm_private`; o jogador, `encounter_state`. */
+    const refetchEncounter = () => {
+      refetchDebouncer.schedule("encounter", () => {
+        const fetcher =
+          currentRoleNow() === "gm"
+            ? fetchGmEncounterRemote
+            : fetchPlayerEncounterRemote;
+        void fetcher(campaignId).then((encounter) => {
+          if (!disposed && encounter) {
+            combatSyncHooks?.onRemoteCombatUpdate(encounter);
+          }
+        });
+      });
     };
 
     const startTransport = (
@@ -465,15 +574,13 @@ export const useRoomStore = create<RoomState>((set, get) => ({
           sceneSyncHooks?.onRemoteSceneDelete(sceneId);
         },
         onCombatUpdate: (encounter) => {
-          if (
-            get().runtimeMode === "supabase" &&
-            get().self?.role === "gm"
-          ) {
-            refreshGmStateFromServer();
-            return;
-          }
           combatSyncHooks?.onRemoteCombatUpdate(encounter);
         },
+        // Modo Supabase: notificações; quem recebe relê do banco.
+        onLogChanged: refetchLog,
+        onCharacterChanged: refetchCharacter,
+        onSceneChanged: refetchScene,
+        onEncounterChanged: refetchEncounter,
         onHandoutShare: (handout) => {
           combatSyncHooks?.onRemoteHandoutShare(handout);
         },
@@ -482,9 +589,17 @@ export const useRoomStore = create<RoomState>((set, get) => ({
           if (!state.campaign || !state.self || requesterId === state.self.memberId) {
             return;
           }
-          // No Supabase, só um Mestre (papel confirmado pelo servidor) responde;
-          // sem Mestre online, cada um já hidratou do banco.
-          if (state.runtimeMode === "supabase" && state.self.role !== "gm") {
+          // No Supabase, cada um hidrata do banco: só um Mestre responde, pelo
+          // vtt-gm-out, e apenas com o handout em exibição.
+          if (state.runtimeMode === "supabase") {
+            if (state.self.role !== "gm") {
+              return;
+            }
+            const handout =
+              combatSyncHooks?.getCombatSnapshot?.().activeSharedHandout ?? null;
+            if (handout) {
+              transport.broadcastHandoutShare(handout);
+            }
             return;
           }
           // Prioriza o Mestre para responder ao handshake; se não houver Mestre online, o 1º par responde
@@ -547,6 +662,12 @@ export const useRoomStore = create<RoomState>((set, get) => ({
         onConnectionStateChange: (connectionState) => {
           set({ connectionState });
         },
+      }, {
+        getHiddenTokens: (sceneId) =>
+          sceneSyncHooks
+            ?.getScenesSnapshot?.()
+            .scenes.find((sc) => sc.id === sceneId)
+            ?.tokensState.tokens.filter((tok) => tok.hiddenFromPlayers) ?? [],
       });
       return transport;
     };
@@ -612,7 +733,8 @@ export const useRoomStore = create<RoomState>((set, get) => ({
         void get().refreshMembers();
       }
 
-      if (!refreshOnly || previousRole !== self.role) {
+      const roleChanged = previousRole !== null && previousRole !== self.role;
+      if (!refreshOnly || roleChanged) {
         const snapshot = await hydrateCampaignFromSupabase(
           campaignId,
           self.role,
@@ -621,7 +743,16 @@ export const useRoomStore = create<RoomState>((set, get) => ({
           applySnapshotToStores(snapshot, "server");
         }
       }
-      if (!refreshOnly && !disposed && !activeTransport) {
+      if (disposed) {
+        return;
+      }
+      if (refreshOnly && roleChanged && activeTransport) {
+        // Os canais dependem do papel (o Mestre assina vtt-gm-in e vtt-gm):
+        // reassina com o papel novo. O Realtime só reavalia as policies ao
+        // assinar ou ao receber um JWT novo.
+        activeTransport.disconnect();
+        activeTransport = startTransport(self);
+      } else if (!refreshOnly && !activeTransport) {
         activeTransport = startTransport(self);
       }
     };
@@ -659,6 +790,7 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     return () => {
       disposed = true;
       resetMembersRefreshState();
+      resetRefetchState();
       if (activeTransport) {
         activeTransport.disconnect();
         activeTransport = null;
@@ -839,11 +971,7 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       createdAt: new Date().toISOString(),
     };
 
-    const nextLogs = [...logs, entry];
-    saveCampaignLogs(campaign.id, nextLogs);
-    set({ logs: nextLogs });
-    void insertRollLogToSupabase(entry);
-    activeTransport?.broadcastLogAppend(entry);
+    publishLogEntry(entry, logs);
   },
 
   sendRoll: (options: SendRollOptions) => {
@@ -896,11 +1024,7 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       createdAt: new Date().toISOString(),
     };
 
-    const nextLogs = [...logs, entry];
-    saveCampaignLogs(campaign.id, nextLogs);
-    set({ logs: nextLogs });
-    void insertRollLogToSupabase(entry);
-    activeTransport?.broadcastLogAppend(entry);
+    publishLogEntry(entry, logs);
     return entry;
   },
 

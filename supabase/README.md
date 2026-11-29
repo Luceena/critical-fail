@@ -10,6 +10,7 @@ Os arquivos em `migrations/` rodam **em ordem**:
 | `20261129000100_papeis_servidor.sql` | Identidade anônima, papéis em `campaign_members`, RPCs e RLS por papel. **Apaga os dados existentes** (ver abaixo). |
 | `20261129000200_revisao_pr3.sql` | Revisão do PR #3: templates presos a tokens ocultos na camada do Mestre, jogador lê só a cena ativa, reroll de Heroic Inspiration no servidor (uma vez por rolagem para jogadores, consumindo a Inspiration do personagem), id de template gerado no servidor, upload no Storage só com sessão e sem sobrescrita (bucket sem policy de update). Não apaga dados. |
 | `20261129000300_dono_das_fichas.sql` | RPC `set_character_owner`: o Mestre entrega/retoma fichas; os tokens da ficha acompanham o dono. Não apaga dados. |
+| `20261129000400_realtime_privado.sql` | Canais privados do Realtime: policies de `realtime.messages` para `vtt-room`, `vtt-gm-out`, `vtt-gm-in` e `vtt-gm`, e a RPC `fetch_room_log`. Não apaga dados. **Depois do deploy**, desligue "Allow public access" (ver abaixo). |
 
 **Projeto na nuvem (SQL Editor):** cole e rode cada arquivo, na ordem acima.
 **Supabase CLI:** `npx supabase db push` (projeto linkado) ou `npx supabase db reset` (local).
@@ -40,6 +41,30 @@ inacessíveis pela RLS. O `cascade` apaga também membros, fichas, cenas e logs.
    `ABCDEFGHJKMNPQRSTUVWXYZ23456789`. Se o antigo não servir, atualize
    `campaigns.invite_code` antes (a restrição `campaigns_invite_code_format` recusa o restante).
 
+## Realtime: canais privados
+
+Todos os canais da mesa usam `private: true`. Quem assina e quem publica em
+cada um é decidido pelas policies de `realtime.messages`:
+
+| Canal | Recebe (SELECT) | Publica (INSERT) | Uso |
+|---|---|---|---|
+| `vtt-room:{id}` | membro | membro | Presença, chat/rolagens públicas, ping, régua, arraste de tokens visíveis, `members:changed` |
+| `vtt-gm-out:{id}` | membro | gm | Avisos de cena, combate, cena ativada/apagada e handout |
+| `vtt-gm-in:{id}` | gm | membro | Aviso (`{logId}`) de rolagens `blind`/`gm_only` de jogadores |
+| `vtt-gm:{id}` | gm | gm | Entre Mestres: tokens ocultos, régua/ping sobre token oculto, logs secretos |
+
+Para dados do banco, a mensagem leva só ids e quem recebe relê do banco (RLS).
+O Realtime exige permissão de **leitura** para assinar: o jogador não assina
+o `vtt-gm-in` e publica nele pelo envio REST.
+
+**Passos no painel, depois do deploy da migração `000400`:**
+
+1. **Realtime → Settings → desligar "Allow public access"** (só canais privados).
+2. Opcional: encurtar a expiração do JWT (**Authentication → Sessions**). O
+   Realtime só reavalia as policies ao assinar o canal ou ao receber um JWT
+   novo; um Mestre rebaixado continua lendo os canais do gm até reconectar ou
+   até o token renovar.
+
 ## Usuários anônimos: cuidado ao limpar
 
 `campaign_members.user_id` referencia `auth.users` com **`on delete cascade`**.
@@ -58,7 +83,8 @@ Pré-requisito: Docker.
 
 ```bash
 npx supabase start          # sobe o stack local e aplica as migrações
-npm run test:rls            # RLS, RPCs e paridade TS × SQL
+npm run test:rls            # RLS, RPCs, paridade TS × SQL e canais do Realtime
+npm run test:realtime       # só os canais do Realtime
 npx supabase db reset       # reaplica as migrações do zero, se necessário
 npx supabase stop
 ```
@@ -67,6 +93,22 @@ Os testes criam usuários anônimos (gm, player, um usuário sem vínculo e um
 cliente sem sessão) e verificam o que cada um lê e escreve. Ficam fora do
 `npm test` e do CI comum. Para apontar para outro stack, defina
 `SUPABASE_TEST_URL` e `SUPABASE_TEST_ANON_KEY`.
+
+### Realtime local só privado
+
+O `tests/integration/globalSetup.ts` deixa o Realtime local **só privado**
+(equivalente a desligar "Allow public access") a cada execução, porque o
+`npx supabase start` e qualquer restart do container do Realtime voltam o
+tenant para o padrão:
+
+```bash
+docker exec supabase_db_tabletop-vtt psql -U supabase_admin -d postgres \
+  -c "update _realtime.tenants set private_only = true"
+```
+
+O schema `_realtime` pertence ao Supabase: esse ajuste fica no setup dos
+testes, **nunca** em `migrations/`. Não reinicie o container depois do
+`update` (ele ressemeia o tenant ao subir); a mudança vale sem restart.
 
 `config.jsonc` ativa `enable_anonymous_sign_ins` e eleva o limite local de
 sign-ins anônimos por hora (`anonymous_users`) só para a suíte de testes.

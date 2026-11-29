@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:rls": "vitest run --config vitest.integration.config.mts"
+    "test:rls": "vitest run --config vitest.integration.config.mts",
+    "test:realtime": "vitest run --config vitest.integration.config.mts tests/integration/realtime.test.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",

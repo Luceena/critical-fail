@@ -43,3 +43,33 @@ export function getSupabaseBrowserClient(): SupabaseClient | null {
 
   return browserClient;
 }
+
+let realtimeAuthListening = false;
+
+/**
+ * Entrega o JWT da sessão ao Realtime (`realtime.setAuth`). Os canais são
+ * privados: o Realtime avalia as policies de `realtime.messages` com esse
+ * token ao assinar. Repete em `TOKEN_REFRESHED`/`SIGNED_IN`, para que um
+ * papel alterado valha ao renovar o JWT.
+ *
+ * Chamar depois de garantir a sessão e ANTES de criar os canais.
+ */
+export async function syncRealtimeAuth(): Promise<void> {
+  const supabase = getSupabaseBrowserClient();
+  if (!supabase) {
+    return;
+  }
+  const { data } = await supabase.auth.getSession();
+  const accessToken = data.session?.access_token;
+  if (accessToken) {
+    await supabase.realtime.setAuth(accessToken);
+  }
+  if (!realtimeAuthListening) {
+    realtimeAuthListening = true;
+    supabase.auth.onAuthStateChange((event, session) => {
+      if ((event === "TOKEN_REFRESHED" || event === "SIGNED_IN") && session) {
+        void supabase.realtime.setAuth(session.access_token);
+      }
+    });
+  }
+}

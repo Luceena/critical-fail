@@ -133,6 +133,19 @@ export interface CharacterStoreState {
   resetTurnEconomy: (characterId: string) => void;
 }
 
+/**
+ * Supabase: notifica os pares só depois da escrita no banco (eles relêem a
+ * ficha). Demo: na hora, como antes (a escrita remota não existe).
+ */
+function notifyAfterWrite(write: Promise<void>, notifyPeers: () => void): void {
+  if (!isSupabaseSession()) {
+    void write;
+    notifyPeers();
+    return;
+  }
+  void write.then(notifyPeers);
+}
+
 export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   campaignId: null,
   characters: [],
@@ -203,10 +216,13 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
 
     saveCampaignCharacters(campaignId, nextList);
     set({ characters: nextList });
-    if (!options.skipRemote) {
-      void updateCharacterInSupabase(updatedRecord);
+    if (options.skipRemote) {
+      broadcastCharacterUpsertToRoom(updatedRecord);
+    } else {
+      notifyAfterWrite(updateCharacterInSupabase(updatedRecord), () =>
+        broadcastCharacterUpsertToRoom(updatedRecord),
+      );
     }
-    broadcastCharacterUpsertToRoom(updatedRecord);
 
     // Se o estado de Concentração mudou (ex.: desmarcou manualmente, falhou save ou caiu a 0 PV),
     // sincroniza o token e remove automaticamente qualquer template acoplado à concentração!
@@ -243,8 +259,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       activeCharacterId: created.id,
       isSheetOpen: true,
     });
-    void insertCharacterToSupabase(created);
-    broadcastCharacterUpsertToRoom(created);
+    notifyAfterWrite(insertCharacterToSupabase(created), () =>
+      broadcastCharacterUpsertToRoom(created),
+    );
     return created;
   },
 
@@ -273,8 +290,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       saveTabActiveCharacterId(campaignId, nextActive);
     }
     set({ characters: nextList, activeCharacterId: nextActive });
-    void deleteCharacterFromSupabase(characterId);
-    broadcastCharacterDeleteToRoom(characterId);
+    notifyAfterWrite(deleteCharacterFromSupabase(characterId), () =>
+      broadcastCharacterDeleteToRoom(characterId),
+    );
   },
 
   setCharacterOwner: async (characterId, memberId) => {

@@ -267,13 +267,18 @@ function resyncSceneFromServer(sceneId: string): void {
 /**
  * Grava a cena alterada conforme o papel e o modo, e propaga aos pares.
  * No modo demo, apenas o broadcast (o localStorage já foi salvo).
+ * No Supabase, a notificação (`scene:changed`) só sai depois da gravação; com
+ * `skipRemote`, quem chamou grava por outro caminho e notifica ao terminar.
  */
 function persistSceneChange(
   scene: TacticalScene,
   options: SceneWriteOptions,
 ): void {
-  if (!isSupabaseSession() || options.skipRemote) {
+  if (!isSupabaseSession()) {
     broadcastSceneUpdateToRoom(scene);
+    return;
+  }
+  if (options.skipRemote) {
     return;
   }
 
@@ -282,9 +287,10 @@ function persistSceneChange(
       if (!res.ok) {
         notify(res.error);
         resyncSceneFromServer(scene.id);
+        return;
       }
+      broadcastSceneUpdateToRoom(scene);
     });
-    broadcastSceneUpdateToRoom(scene);
     return;
   }
 
@@ -588,9 +594,10 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       const saved = saveGmSceneRemote(created).then((res) => {
         if (!res.ok) {
           notify(res.error);
+          return;
         }
+        broadcastSceneUpdateToRoom(created);
       });
-      broadcastSceneUpdateToRoom(created);
       commitActiveScene(targetCampaign, created.id, saved);
     } else {
       persistSceneChange(created, {});
@@ -616,8 +623,9 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       saveCampaignActiveSceneId(campaignId, nextActive);
     }
     set({ scenes: nextScenes, activeSceneId: nextActive });
-    void deleteSceneFromSupabase(sceneId);
-    broadcastSceneDeleteToRoom(sceneId);
+    void deleteSceneFromSupabase(sceneId).then(() =>
+      broadcastSceneDeleteToRoom(sceneId),
+    );
     if (nextActive && nextActive !== activeSceneId) {
       commitActiveScene(campaignId, nextActive);
     } else if (!nextActive) {
@@ -927,7 +935,9 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
           if (!res.ok) {
             notify(res.error);
             resyncSceneFromServer(activeSceneId);
+            return;
           }
+          broadcastSceneUpdateToRoom(updated);
         },
       );
     }
@@ -1412,9 +1422,28 @@ registerRoomSceneSyncHooks({
       };
     });
   },
+  onServerSceneRefresh: (scene) => {
+    // Já é a versão do banco (RLS / camada oculta do Mestre): substitui sem
+    // mesclar tokens ocultos locais, que poderiam ter sido apagados.
+    useSceneStore.setState((state) => {
+      if (state.campaignId !== scene.campaignId) {
+        return state;
+      }
+      const exists = state.scenes.some((s) => s.id === scene.id);
+      const nextScenes = exists
+        ? state.scenes.map((s) => (s.id === scene.id ? scene : s))
+        : [...state.scenes, scene];
+      saveCampaignScenes(scene.campaignId, nextScenes);
+      return {
+        scenes: nextScenes,
+        ephemeralTokenPositions:
+          state.activeSceneId === scene.id ? {} : state.ephemeralTokenPositions,
+      };
+    });
+  },
   onRemoteSceneActivate: (sceneId) => {
-    const known = useSceneStore.getState().scenes.some((s) => s.id === sceneId);
-    if (!known && isSupabaseSession()) {
+    // Supabase: sempre relê a cena ativada (a cópia local pode estar velha).
+    if (isSupabaseSession()) {
       fetchAndActivateScene(sceneId);
       return;
     }

@@ -552,6 +552,22 @@ export async function fetchGmEncounterRemote(
   return isEncounterState(data?.encounter_full) ? data.encounter_full : null;
 }
 
+/** Jogador: relê o encontro projetado (`campaigns.encounter_state`). */
+export async function fetchPlayerEncounterRemote(
+  campaignId: string,
+): Promise<CombatEncounterState | null> {
+  const supabase = remoteClient();
+  if (!supabase) {
+    return null;
+  }
+  const { data } = await supabase
+    .from("campaigns")
+    .select("encounter_state")
+    .eq("id", campaignId)
+    .maybeSingle<{ encounter_state: unknown }>();
+  return isEncounterState(data?.encounter_state) ? data.encounter_state : null;
+}
+
 /** Relê uma cena; para o Mestre, já recomposta com os tokens ocultos. */
 export async function fetchSceneRemote(
   sceneId: string,
@@ -720,6 +736,32 @@ export async function deleteCharacterFromSupabase(
   }
 }
 
+/**
+ * Relê uma ficha. `data: null` quando ela não existe mais (apagada) ou não é
+ * visível; erro de rede/servidor vem como `ok: false` (não remover a ficha).
+ */
+export async function fetchCharacterRemote(
+  characterId: string,
+): Promise<RemoteResult<CampaignCharacter | null>> {
+  const supabase = remoteClient();
+  if (!supabase) {
+    return OFFLINE;
+  }
+  try {
+    const { data, error } = await supabase
+      .from("characters")
+      .select("*")
+      .eq("id", characterId)
+      .maybeSingle<CharacterDbRow>();
+    if (error) {
+      return { ok: false, ...describeError(error) };
+    }
+    return { ok: true, data: data ? mapCharacterRow(data) : null };
+  } catch {
+    return { ok: false, error: "Sem conexão com o servidor.", code: "network" };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Cenas
 // ---------------------------------------------------------------------------
@@ -778,15 +820,19 @@ export async function deleteSceneFromSupabase(sceneId: string): Promise<void> {
 // Chat e rolagens
 // ---------------------------------------------------------------------------
 
+/**
+ * Grava a rolagem/mensagem. O resultado permite ao autor exibir o cartão só
+ * depois do insert e notificar os pares (que relêem com `fetch_room_log`).
+ */
 export async function insertRollLogToSupabase(
   entry: RoomLogEntry,
-): Promise<void> {
+): Promise<RemoteResult<null>> {
   const supabase = remoteClient();
   if (!supabase) {
-    return;
+    return OFFLINE;
   }
   try {
-    await supabase.from("roll_logs").insert({
+    const { error } = await supabase.from("roll_logs").insert({
       id: entry.id,
       campaign_id: entry.campaignId,
       author_member_id: entry.authorId,
@@ -801,9 +847,31 @@ export async function insertRollLogToSupabase(
       },
       created_at: entry.createdAt,
     });
+    if (error) {
+      return { ok: false, ...describeError(error) };
+    }
+    return { ok: true, data: null };
   } catch {
-    // Fallback silencioso
+    return { ok: false, error: "Sem conexão com o servidor.", code: "network" };
   }
+}
+
+/**
+ * Relê UMA entrada do log com a projeção do servidor (`fetch_room_log`):
+ * para quem não é gm, `blind` vem mascarada e `gm_only` só para o autor.
+ * `null` quando a entrada não existe ou não é visível.
+ */
+export async function fetchRoomLogRemote(
+  logId: string,
+): Promise<RoomLogEntry | null> {
+  const result = await callRpc<RollLogDbRow[] | null>("fetch_room_log", {
+    p_log_id: logId,
+  });
+  if (!result.ok || !Array.isArray(result.data)) {
+    return null;
+  }
+  const row = result.data[0];
+  return row ? mapRollLogRow(row) : null;
 }
 
 /**

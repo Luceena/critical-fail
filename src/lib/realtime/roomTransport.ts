@@ -1,4 +1,4 @@
-import type { RealtimeChannel } from "@supabase/supabase-js";
+import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
 import { getRuntimeMode, getSupabaseBrowserClient } from "@/lib/supabase";
 import type {
   CampaignCharacter,
@@ -23,6 +23,18 @@ import {
   readPresenceSnapshot,
   writePresenceSnapshot,
 } from "./localStorageRepo";
+import {
+  buildWireMessage,
+  isAcceptedOnChannel,
+  isGmOnlyChannel,
+  parseWireEvent,
+  topicsFor,
+  CHANNEL_KINDS,
+  type ChannelKind,
+  type HiddenTokenFootprint,
+  type OutgoingEvent,
+  type PrivateWireEvent,
+} from "./channelRouting";
 
 /** Intervalo obrigatório de throttle (~60ms = ~16 updates/s) para eventos efêmeros de drag/régua. */
 export const REALTIME_DRAG_THROTTLE_MS = 60;
@@ -156,9 +168,22 @@ export interface RoomTransportHandlers {
     snapshot: RoomStateSnapshot,
     targetRequesterId?: string,
   ) => void;
+  // Notificações do modo Supabase: quem recebe relê do banco.
+  onLogChanged?: (logId: string) => void;
+  onCharacterChanged?: (characterId: string) => void;
+  onSceneChanged?: (sceneId: string) => void;
+  onEncounterChanged?: () => void;
   onConnectionStateChange: (
     state: "connecting" | "connected" | "disconnected",
   ) => void;
+}
+
+export interface RoomTransportOptions {
+  /**
+   * Tokens ocultos da cena (só o Mestre os tem). No Supabase, decidem se o
+   * arraste, a régua e o ping do Mestre vão pelo `vtt-gm` em vez do `vtt-room`.
+   */
+  getHiddenTokens?: (sceneId: string) => readonly HiddenTokenFootprint[];
 }
 
 export interface RoomTransportConnection {
@@ -268,27 +293,28 @@ function dispatchIncomingEvent(
 }
 
 /**
- * Conecta a uma sala de campanha usando Supabase Realtime (`"supabase"`) ou
- * fallback automático via `BroadcastChannel` + `localStorage` (`"local-demo"`).
+ * Conecta a uma sala de campanha usando Supabase Realtime (`"supabase"`, canais
+ * privados) ou fallback automático via `BroadcastChannel` + `localStorage`
+ * (`"local-demo"`, payloads completos como antes).
+ *
+ * No Supabase, os canais dependem do papel: reconecte ao mudar de papel.
  */
 export function connectRoomTransport(
   campaignId: string,
   initialSelf: RoomParticipant,
   handlers: RoomTransportHandlers,
+  options: RoomTransportOptions = {},
 ): RoomTransportConnection {
   const mode = getRuntimeMode();
   const supabase = getSupabaseBrowserClient();
 
   if (mode === "supabase" && supabase) {
     return connectSupabaseTransport(
-      supabase.channel(`vtt-room:${campaignId}`, {
-        config: {
-          broadcast: { self: false },
-          presence: { key: initialSelf.memberId },
-        },
-      }),
+      supabase,
+      campaignId,
       initialSelf,
       handlers,
+      options,
     );
   }
 
@@ -401,80 +427,252 @@ function buildSharedSenders(
   };
 }
 
+const WIRE_EVENT = "room_event";
+
+function dispatchPrivateEvent(
+  event: PrivateWireEvent,
+  handlers: RoomTransportHandlers,
+): void {
+  switch (event.type) {
+    case "token:drag":
+      handlers.onTokenDrag?.(event.sceneId, event.tokenId, event.position);
+      break;
+    case "ruler:move":
+      handlers.onRulerMove?.(event.senderId, event.sceneId, event.ruler);
+      break;
+    case "map:ping":
+      handlers.onMapPing?.(event.sceneId, event.ping);
+      break;
+    case "log:changed":
+      handlers.onLogChanged?.(event.logId);
+      break;
+    case "character:changed":
+      handlers.onCharacterChanged?.(event.characterId);
+      break;
+    case "scene:changed":
+      handlers.onSceneChanged?.(event.sceneId);
+      break;
+    case "scene:activated":
+      handlers.onSceneActivate?.(event.sceneId);
+      break;
+    case "scene:deleted":
+      handlers.onSceneDelete?.(event.sceneId);
+      break;
+    case "encounter:changed":
+      handlers.onEncounterChanged?.();
+      break;
+    case "handout:share":
+      handlers.onHandoutShare?.(event.handout);
+      break;
+    case "members:changed":
+      handlers.onMembersChanged?.();
+      break;
+    case "room:request_sync":
+      handlers.onSyncRequested?.(event.senderId);
+      break;
+  }
+}
+
+/**
+ * Modo Supabase: canais privados `vtt-room`, `vtt-gm-out` (todos) e
+ * `vtt-gm-in`, `vtt-gm` (só o Mestre). Dados do banco viajam como
+ * notificação (ids); o remetente grava no banco antes de chamar o envio.
+ */
 function connectSupabaseTransport(
-  channel: RealtimeChannel,
+  supabase: SupabaseClient,
+  campaignId: string,
   initialSelf: RoomParticipant,
   handlers: RoomTransportHandlers,
+  options: RoomTransportOptions,
 ): RoomTransportConnection {
   let currentSelf = { ...initialSelf, lastSeenAt: Date.now() };
+  const topics = topicsFor(campaignId);
+  const subscribedKinds = CHANNEL_KINDS.filter(
+    (kind) => initialSelf.role === "gm" || !isGmOnlyChannel(kind),
+  );
+  const channels = new Map<ChannelKind, RealtimeChannel>();
+  /** Canais só para envio REST (o jogador publica no `vtt-gm-in` sem assinar). */
+  const restChannels = new Map<ChannelKind, RealtimeChannel>();
+  let disposed = false;
   handlers.onConnectionStateChange("connecting");
 
   const syncPresenceState = () => {
-    const rawState = channel.presenceState();
+    const room = channels.get("room");
+    if (!room) {
+      return;
+    }
     const list: RoomParticipant[] = [];
-
-    for (const metas of Object.values(rawState)) {
+    for (const metas of Object.values(room.presenceState())) {
       for (const meta of metas) {
         if (isParticipantRecord(meta)) {
           list.push(meta);
         }
       }
     }
-
     if (!list.some((p) => p.memberId === currentSelf.memberId)) {
       list.unshift(currentSelf);
     }
     handlers.onParticipantsChange(list);
   };
 
-  channel
-    .on("presence", { event: "sync" }, syncPresenceState)
-    .on("broadcast", { event: "room_event" }, ({ payload }) => {
-      const event = payload as RoomWireEvent | undefined;
-      if (!event || event.senderId === currentSelf.memberId) {
+  const receive = (kind: ChannelKind, raw: unknown) => {
+    const event = parseWireEvent(raw);
+    if (!event || event.senderId === currentSelf.memberId) {
+      return;
+    }
+    // Qualquer membro publica no vtt-room: ignora o que não pertence ao canal.
+    if (!isAcceptedOnChannel(kind, event.type)) {
+      return;
+    }
+    dispatchPrivateEvent(event, handlers);
+  };
+
+  const restChannel = (kind: ChannelKind): RealtimeChannel => {
+    const existing = restChannels.get(kind);
+    if (existing) {
+      return existing;
+    }
+    const created = supabase.channel(topics[kind], {
+      config: { private: true },
+    });
+    restChannels.set(kind, created);
+    return created;
+  };
+
+  const publish = (event: OutgoingEvent) => {
+    if (disposed) {
+      return;
+    }
+    const hiddenTokens =
+      currentSelf.role === "gm" && "sceneId" in event
+        ? (options.getHiddenTokens?.(event.sceneId) ?? [])
+        : [];
+    const built = buildWireMessage(event, {
+      memberId: currentSelf.memberId,
+      role: currentSelf.role,
+      hiddenTokens,
+    });
+    if (!built) {
+      return;
+    }
+    const joined = channels.get(built.channel);
+    if (joined && joined.state === "joined") {
+      void joined.send({
+        type: "broadcast",
+        event: WIRE_EVENT,
+        payload: built.message,
+      });
+      return;
+    }
+    // Canal não assinado (jogador → vtt-gm-in) ou ainda conectando: REST.
+    void restChannel(built.channel)
+      .httpSend(WIRE_EVENT, built.message)
+      .catch(() => {
+        // Notificação perdida: a próxima hidratação corrige.
+      });
+  };
+
+  for (const kind of subscribedKinds) {
+    const channel = supabase.channel(topics[kind], {
+      config: {
+        private: true,
+        broadcast: { self: false },
+        ...(kind === "room" ? { presence: { key: initialSelf.memberId } } : {}),
+      },
+    });
+    channels.set(kind, channel);
+    channel.on("broadcast", { event: WIRE_EVENT }, ({ payload }) => {
+      receive(kind, payload);
+    });
+    if (kind === "room") {
+      channel.on("presence", { event: "sync" }, syncPresenceState);
+    }
+    channel.subscribe((status) => {
+      if (kind !== "room") {
         return;
       }
-      dispatchIncomingEvent(event, handlers);
-    })
-    .subscribe((status) => {
       if (status === "SUBSCRIBED") {
         handlers.onConnectionStateChange("connected");
         void channel.track(currentSelf);
-        void channel.send({
-          type: "broadcast",
-          event: "room_event",
-          payload: {
-            type: "room:request_sync",
-            senderId: currentSelf.memberId,
-            requesterId: currentSelf.memberId,
-          } satisfies RoomWireEvent,
-        });
+        publish({ type: "room:request_sync" });
       } else if (status === "CLOSED" || status === "CHANNEL_ERROR") {
         handlers.onConnectionStateChange("disconnected");
       }
     });
+  }
 
-  const sendWireEvent = (event: RoomWireEvent) => {
-    void channel.send({
-      type: "broadcast",
-      event: "room_event",
-      payload: event,
-    });
-  };
-
-  const shared = buildSharedSenders(() => currentSelf.memberId, sendWireEvent);
+  const emitTokenDrag = createThrottledEmitter<{
+    sceneId: string;
+    tokenId: string;
+    position: TacticalPointFeet;
+  }>((payload) => publish({ type: "token:drag", ...payload }));
+  const emitRulerMove = createThrottledEmitter<{
+    sceneId: string;
+    ruler: EphemeralRulerState | null;
+  }>((payload) => publish({ type: "ruler:move", ...payload }));
 
   return {
     mode: "supabase",
-    ...shared,
     updateSelfPresence(participant) {
       currentSelf = { ...participant, lastSeenAt: Date.now() };
-      void channel.track(currentSelf);
+      void channels.get("room")?.track(currentSelf);
       syncPresenceState();
     },
+    broadcastLogAppend(entry) {
+      publish({ type: "log:changed", logId: entry.id, visibility: entry.visibility });
+    },
+    broadcastLogUpdate(entry) {
+      publish({ type: "log:changed", logId: entry.id, visibility: entry.visibility });
+    },
+    // A campanha é relida do banco na hidratação; não há aviso próprio.
+    broadcastCampaignUpdate() {},
+    broadcastMembersChanged() {
+      publish({ type: "members:changed" });
+    },
+    broadcastCharacterUpsert(character) {
+      publish({ type: "character:changed", characterId: character.id });
+    },
+    broadcastCharacterDelete(characterId) {
+      publish({ type: "character:changed", characterId });
+    },
+    broadcastTokenDragThrottled(sceneId, tokenId, position) {
+      emitTokenDrag({ sceneId, tokenId, position });
+    },
+    broadcastRulerMoveThrottled(sceneId, ruler) {
+      emitRulerMove({ sceneId, ruler });
+    },
+    broadcastMapPing(sceneId, ping) {
+      publish({ type: "map:ping", sceneId, ping });
+    },
+    broadcastSceneUpdate(scene) {
+      publish({ type: "scene:changed", sceneId: scene.id });
+    },
+    broadcastSceneActivate(sceneId) {
+      publish({ type: "scene:activated", sceneId });
+    },
+    broadcastSceneDelete(sceneId) {
+      publish({ type: "scene:deleted", sceneId });
+    },
+    broadcastCombatUpdate() {
+      publish({ type: "encounter:changed" });
+    },
+    broadcastHandoutShare(handout) {
+      publish({ type: "handout:share", handout });
+    },
+    requestRoomSync() {
+      publish({ type: "room:request_sync" });
+    },
+    // Sem snapshot no Supabase: cada um hidrata do banco. O Mestre responde
+    // ao pedido de sincronização só com o handout (broadcastHandoutShare).
+    broadcastStateSnapshot() {},
     disconnect() {
-      void channel.untrack();
-      void channel.unsubscribe();
+      disposed = true;
+      void channels.get("room")?.untrack();
+      for (const channel of [...channels.values(), ...restChannels.values()]) {
+        void supabase.removeChannel(channel);
+      }
+      channels.clear();
+      restChannels.clear();
       handlers.onConnectionStateChange("disconnected");
     },
   };

@@ -2,6 +2,7 @@ export {
   getRuntimeMode,
   getSupabaseBrowserClient,
   isSupabaseConfigured,
+  syncRealtimeAuth,
 } from "./client";
 
 export {
@@ -18,7 +19,10 @@ export {
   deleteSceneFromSupabase,
   endOwnTurnRemote,
   fetchCampaignMembersRemote,
+  fetchCharacterRemote,
   fetchGmEncounterRemote,
+  fetchPlayerEncounterRemote,
+  fetchRoomLogRemote,
   fetchSceneRemote,
   getMyMembershipRemote,
   hydrateCampaignFromSupabase,

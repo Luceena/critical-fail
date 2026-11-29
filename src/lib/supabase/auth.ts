@@ -1,4 +1,4 @@
-import { getSupabaseBrowserClient } from "./client";
+import { getSupabaseBrowserClient, syncRealtimeAuth } from "./client";
 
 /**
  * Identidade anônima do Supabase Auth (Anonymous Sign-in).
@@ -46,6 +46,7 @@ export async function ensureAnonymousSession(
 
   const existing = await getCurrentUserId();
   if (existing) {
+    await syncRealtimeAuth();
     return { ok: true, userId: existing };
   }
 
@@ -71,5 +72,6 @@ export async function ensureAnonymousSession(
       needsCaptcha: captchaProblem,
     };
   }
+  await syncRealtimeAuth();
   return { ok: true, userId: data.user.id };
 }

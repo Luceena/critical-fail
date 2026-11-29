@@ -35,5 +35,21 @@ export {
   createThrottledEmitter,
   type RoomTransportConnection,
   type RoomTransportHandlers,
+  type RoomTransportOptions,
   type RoomWireEvent,
 } from "./roomTransport";
+
+export {
+  buildWireMessage,
+  isAcceptedOnChannel,
+  isGmOnlyChannel,
+  parseWireEvent,
+  topicsFor,
+  type ChannelKind,
+  type HiddenTokenFootprint,
+  type OutgoingEvent,
+  type PrivateWireEvent,
+  type WireSender,
+} from "./channelRouting";
+
+export { createKeyedDebouncer, type KeyedDebouncer } from "./keyedDebounce";

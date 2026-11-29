@@ -60,6 +60,7 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
   const membershipStatus = useRoomStore((state) => state.membershipStatus);
   const membershipError = useRoomStore((state) => state.membershipError);
   const setSelfDisplayName = useRoomStore((state) => state.setSelfDisplayName);
+  const refreshMembers = useRoomStore((state) => state.refreshMembers);
 
   const initCampaignCharacters = useCharacterStore(
     (state) => state.initCampaignCharacters,
@@ -293,14 +294,18 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
           type="button"
           onClick={() => {
             setDraftName(self?.displayName ?? "");
+            if (!settingsOpen && isGm) {
+              // Garantia: o Mestre vê quem entrou/mudou de papel ao abrir
+              void refreshMembers();
+            }
             setSettingsOpen((prev) => !prev);
           }}
           aria-expanded={settingsOpen}
-          aria-label="Ajustes da sessão"
-          title="Ajustes da sessão"
-          className="tool-btn h-10 w-10"
+          title="Ajustes da mesa: seu nome, papel, membros e fichas"
+          className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-md border border-slate-700 px-3 text-[13px] font-bold text-slate-200 transition-colors hover:border-amber-500 hover:text-amber-200 aria-expanded:border-amber-500 aria-expanded:text-amber-200"
         >
-          <Settings2 className="h-[18px] w-[18px]" aria-hidden="true" />
+          <Settings2 className="h-4 w-4" aria-hidden="true" />
+          Mesa
         </button>
 
         {settingsOpen && self && (

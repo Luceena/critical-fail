@@ -120,6 +120,29 @@ export interface RoomCombatSyncHooks {
 }
 
 let activeTransport: RoomTransportConnection | null = null;
+
+/** Janela do debounce da releitura de membros (presença costuma chegar em rajadas). */
+export const MEMBERS_REFRESH_DEBOUNCE_MS = 400;
+let membersRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+/**
+ * Pares `memberId:papel` vistos na presença que já motivaram uma releitura.
+ * Evita buscar de novo a cada evento quando a presença anuncia um papel que o
+ * banco não confirma (presença atrasada ou falsificada).
+ */
+const presenceAlreadyChecked = new Set<string>();
+
+function cancelScheduledMembersRefresh(): void {
+  if (membersRefreshTimer) {
+    clearTimeout(membersRefreshTimer);
+    membersRefreshTimer = null;
+  }
+}
+
+/** Zera o estado da releitura de membros (troca de sala / testes). */
+export function resetMembersRefreshState(): void {
+  cancelScheduledMembersRefresh();
+  presenceAlreadyChecked.clear();
+}
 let characterSyncHooks: RoomCharacterSyncHooks | null = null;
 let sceneSyncHooks: RoomSceneSyncHooks | null = null;
 let combatSyncHooks: RoomCombatSyncHooks | null = null;
@@ -234,6 +257,18 @@ export interface RoomState {
   /** Mestre promove/rebaixa um membro (RPC `set_member_role`). */
   setMemberRole: (memberId: string, role: MemberRole) => Promise<boolean>;
   refreshMembers: () => Promise<void>;
+  /**
+   * Agenda (com debounce) a releitura de `campaign_members`. Várias chamadas
+   * seguidas resultam em uma única busca.
+   */
+  scheduleMembersRefresh: () => void;
+  /**
+   * Atualiza a presença da sala. No Supabase, se aparecer um memberId que não
+   * está em `members` (alguém entrou depois) ou um papel diferente do
+   * registrado (promoção/rebaixamento), agenda a releitura dos membros.
+   * A presença só dispara a busca: a lista vem do banco, não do payload.
+   */
+  syncParticipants: (participants: RoomParticipant[]) => void;
   pushNotice: (text: string) => void;
   dismissNotice: (noticeId: string) => void;
   setSelfDisplayName: (displayName: string) => void;
@@ -286,6 +321,7 @@ export const useRoomStore = create<RoomState>((set, get) => ({
 
     const runtimeMode = getRuntimeMode();
     let disposed = false;
+    resetMembersRefreshState();
 
     const applySnapshotToStores = (
       snapshot: RoomStateSnapshot,
@@ -374,7 +410,7 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     ): RoomTransportConnection => {
       const transport = connectRoomTransport(campaignId, self, {
         onParticipantsChange: (participants) => {
-          set({ participants });
+          get().syncParticipants(participants);
         },
         onLogAppend: (entry) => {
           set((state) => {
@@ -569,7 +605,12 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       }
       const previousRole = get().self?.role ?? null;
       const self = applyMembership(result.data);
-      void get().refreshMembers();
+      if (refreshOnly) {
+        // Aviso de mudança de membros/papéis: junta com releituras da presença
+        get().scheduleMembersRefresh();
+      } else {
+        void get().refreshMembers();
+      }
 
       if (!refreshOnly || previousRole !== self.role) {
         const snapshot = await hydrateCampaignFromSupabase(
@@ -617,6 +658,7 @@ export const useRoomStore = create<RoomState>((set, get) => ({
 
     return () => {
       disposed = true;
+      resetMembersRefreshState();
       if (activeTransport) {
         activeTransport.disconnect();
         activeTransport = null;
@@ -692,6 +734,37 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     const result = await fetchCampaignMembersRemote(campaign.id);
     if (result.ok) {
       set({ members: result.data });
+    }
+  },
+
+  scheduleMembersRefresh: () => {
+    if (get().runtimeMode !== "supabase") {
+      return;
+    }
+    cancelScheduledMembersRefresh();
+    membersRefreshTimer = setTimeout(() => {
+      membersRefreshTimer = null;
+      void get().refreshMembers();
+    }, MEMBERS_REFRESH_DEBOUNCE_MS);
+  },
+
+  syncParticipants: (participants: RoomParticipant[]) => {
+    set({ participants });
+    const { runtimeMode, members, membershipStatus } = get();
+    if (runtimeMode !== "supabase" || membershipStatus !== "member") {
+      return;
+    }
+    const rolesById = new Map(members.map((m) => [m.id, m.role]));
+    let outdated = false;
+    for (const p of participants) {
+      const key = `${p.memberId}:${p.role}`;
+      if (rolesById.get(p.memberId) !== p.role && !presenceAlreadyChecked.has(key)) {
+        presenceAlreadyChecked.add(key);
+        outdated = true;
+      }
+    }
+    if (outdated) {
+      get().scheduleMembersRefresh();
     }
   },
 

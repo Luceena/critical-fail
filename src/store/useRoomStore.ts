@@ -30,6 +30,9 @@ import {
   getRuntimeMode,
   hydrateCampaignFromSupabase,
   insertRollLogToSupabase,
+  leaveCampaignRemote,
+  regenerateInviteCodeRemote,
+  removeMemberRemote,
   setMemberRoleRemote,
   updateMyMemberProfileRemote,
   rerollDieWithInspirationRemote,
@@ -126,6 +129,16 @@ export interface RoomCombatSyncHooks {
 }
 
 let activeTransport: RoomTransportConnection | null = null;
+
+/** Larga os canais da mesa atual e cancela releituras pendentes. */
+export function disconnectActiveRoom(): void {
+  if (activeTransport) {
+    activeTransport.disconnect();
+    activeTransport = null;
+  }
+  refetchDebouncer.cancelAll();
+  cancelScheduledMembersRefresh();
+}
 
 /** Janela do debounce da releitura de membros (presença costuma chegar em rajadas). */
 export const MEMBERS_REFRESH_DEBOUNCE_MS = 400;
@@ -282,6 +295,12 @@ export interface RoomState {
   setDemoRole: (role: MemberRole) => void;
   /** Mestre promove/rebaixa um membro (RPC `set_member_role`). */
   setMemberRole: (memberId: string, role: MemberRole) => Promise<boolean>;
+  /** Mestre remove um membro (RPC `remove_member`); as fichas dele ficam sem dono. */
+  removeMember: (memberId: string) => Promise<boolean>;
+  /** O próprio membro sai da mesa (RPC `leave_campaign`) e desconecta. */
+  leaveCampaign: () => Promise<boolean>;
+  /** Mestre gera um novo código de convite; devolve o código ou `null`. */
+  regenerateInviteCode: () => Promise<string | null>;
   refreshMembers: () => Promise<void>;
   /**
    * Agenda (com debounce) a releitura de `campaign_members`. Várias chamadas
@@ -716,11 +735,18 @@ export const useRoomStore = create<RoomState>((set, get) => ({
         return;
       }
       if (!result.data) {
+        const wasMember = get().membershipStatus === "member";
+        // Removido (ou saiu em outra aba): larga os canais da mesa na hora.
+        if (activeTransport) {
+          activeTransport.disconnect();
+          activeTransport = null;
+        }
         set({
           self: null,
           membershipStatus: "not_member",
-          membershipError:
-            "Você não faz parte desta mesa. Peça o código de convite ao Mestre.",
+          membershipError: wasMember
+            ? "Você foi removido desta mesa."
+            : "Você não faz parte desta mesa. Peça o código de convite ao Mestre.",
         });
         return;
       }
@@ -856,6 +882,69 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       }
     }
     return true;
+  },
+
+  removeMember: async (memberId: string) => {
+    const { self, runtimeMode } = get();
+    if (runtimeMode !== "supabase") {
+      return false;
+    }
+    if (!self || self.role !== "gm") {
+      get().pushNotice(GM_ONLY_DENIED_MESSAGE);
+      return false;
+    }
+    const result = await removeMemberRemote(memberId);
+    if (!result.ok) {
+      get().pushNotice(result.error);
+      return false;
+    }
+    await get().refreshMembers();
+    // O removido relê o vínculo ao receber o aviso e se desconecta.
+    activeTransport?.broadcastMembersChanged();
+    return true;
+  },
+
+  leaveCampaign: async () => {
+    const { campaign, runtimeMode } = get();
+    if (runtimeMode !== "supabase" || !campaign) {
+      return false;
+    }
+    const result = await leaveCampaignRemote(campaign.id);
+    if (!result.ok) {
+      get().pushNotice(result.error);
+      return false;
+    }
+    activeTransport?.broadcastMembersChanged();
+    disconnectActiveRoom();
+    set({
+      self: null,
+      members: [],
+      participants: [],
+      logs: [],
+      membershipStatus: "not_member",
+      membershipError: "Você saiu desta mesa.",
+    });
+    return true;
+  },
+
+  regenerateInviteCode: async () => {
+    const { campaign, self, runtimeMode } = get();
+    if (runtimeMode !== "supabase" || !campaign) {
+      return null;
+    }
+    if (!self || self.role !== "gm") {
+      get().pushNotice(GM_ONLY_DENIED_MESSAGE);
+      return null;
+    }
+    const result = await regenerateInviteCodeRemote(campaign.id);
+    if (!result.ok) {
+      get().pushNotice(result.error);
+      return null;
+    }
+    const updated: CampaignSummary = { ...campaign, inviteCode: result.data };
+    saveCampaignSummary(updated);
+    set({ campaign: updated });
+    return result.data;
   },
 
   refreshMembers: async () => {

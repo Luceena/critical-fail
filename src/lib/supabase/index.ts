@@ -6,9 +6,17 @@ export {
 } from "./client";
 
 export {
+  changePassword,
+  convertAnonymousAccount,
+  createEmailAccount,
   ensureAnonymousSession,
+  getAccountInfo,
   getCurrentUserId,
   getTurnstileSiteKey,
+  signInWithEmail,
+  signOutAccount,
+  type AccountActionResult,
+  type AccountInfo,
   type AnonymousSessionResult,
 } from "./auth";
 
@@ -21,6 +29,7 @@ export {
   fetchCampaignMembersRemote,
   fetchCharacterRemote,
   fetchGmEncounterRemote,
+  fetchMyCampaignsRemote,
   fetchPlayerEncounterRemote,
   fetchRoomLogRemote,
   fetchSceneRemote,
@@ -29,8 +38,11 @@ export {
   insertCharacterToSupabase,
   insertRollLogToSupabase,
   joinCampaignRemote,
+  leaveCampaignRemote,
   openOrCreateDemoCampaignRemote,
   playerSceneOpRemote,
+  regenerateInviteCodeRemote,
+  removeMemberRemote,
   saveGmEncounterRemote,
   saveGmSceneRemote,
   setCharacterOwnerRemote,
@@ -42,6 +54,7 @@ export {
   rerollDieWithInspirationRemote,
   upsertOwnInitiativeRemote,
   type EndTurnRemoteResult,
+  type MyCampaignEntry,
   type PlayerSceneOpResult,
   type RemoteMembership,
   type RemoteResult,

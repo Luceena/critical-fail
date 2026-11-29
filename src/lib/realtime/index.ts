@@ -1,4 +1,6 @@
 export {
+  CAMPAIGN_CACHE_PREFIX,
+  clearLocalCampaignCache,
   DEMO_CAMPAIGN,
   DEMO_CAMPAIGN_ID,
   PARTICIPANT_PALETTE,

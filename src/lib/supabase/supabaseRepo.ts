@@ -133,6 +133,8 @@ const ERROR_MESSAGES_PT_BR: Readonly<Record<string, string>> = {
   invalid_member: "Esse membro não faz parte desta mesa.",
   character_not_found: "Ficha não encontrada.",
   encounter_inactive: "Não há encontro ativo.",
+  not_member: "Você não faz parte desta mesa.",
+  invite_code_exhausted: "Não foi possível gerar um código novo. Tente de novo.",
 };
 
 function describeError(error: {
@@ -372,6 +374,93 @@ export async function setMemberRoleRemote(
     p_role: role,
   });
   return result.ok ? { ok: true, data: mapMemberRow(result.data) } : result;
+}
+
+/** Mestre remove um membro; as fichas dele ficam sem dono. */
+export async function removeMemberRemote(
+  memberId: string,
+): Promise<RemoteResult<null>> {
+  const result = await callRpc<unknown>("remove_member", {
+    p_member_id: memberId,
+  });
+  return result.ok ? { ok: true, data: null } : result;
+}
+
+/** O próprio membro sai da mesa; as fichas dele ficam sem dono. */
+export async function leaveCampaignRemote(
+  campaignId: string,
+): Promise<RemoteResult<null>> {
+  const result = await callRpc<unknown>("leave_campaign", {
+    p_campaign_id: campaignId,
+  });
+  return result.ok ? { ok: true, data: null } : result;
+}
+
+/** Mestre gera um novo código de convite; o antigo deixa de funcionar. */
+export async function regenerateInviteCodeRemote(
+  campaignId: string,
+): Promise<RemoteResult<string>> {
+  const result = await callRpc<string>("regenerate_invite_code", {
+    p_campaign_id: campaignId,
+  });
+  if (!result.ok) {
+    return result;
+  }
+  return typeof result.data === "string"
+    ? { ok: true, data: result.data }
+    : { ok: false, error: "Resposta inesperada do servidor.", code: null };
+}
+
+export interface MyCampaignEntry {
+  campaign: CampaignSummary;
+  role: MemberRole;
+  displayName: string;
+}
+
+interface MyCampaignRow {
+  role: string;
+  display_name: string;
+  campaign: CampaignDbRow | CampaignDbRow[] | null;
+}
+
+/**
+ * "Minhas mesas": campanhas em que o usuário atual é membro (consulta comum
+ * sob a RLS), da mais recente para a mais antiga.
+ */
+export async function fetchMyCampaignsRemote(): Promise<
+  RemoteResult<MyCampaignEntry[]>
+> {
+  const supabase = remoteClient();
+  if (!supabase) {
+    return OFFLINE;
+  }
+  const { data: sessionData } = await supabase.auth.getSession();
+  const userId = sessionData.session?.user.id;
+  if (!userId) {
+    return { ok: true, data: [] };
+  }
+  const { data, error } = await supabase
+    .from("campaign_members")
+    .select("role, display_name, campaign:campaigns(*)")
+    .eq("user_id", userId)
+    .returns<MyCampaignRow[]>();
+  if (error) {
+    return { ok: false, ...describeError(error) };
+  }
+  const entries: MyCampaignEntry[] = [];
+  for (const row of data ?? []) {
+    const campaignRow = Array.isArray(row.campaign) ? row.campaign[0] : row.campaign;
+    if (!campaignRow) {
+      continue;
+    }
+    entries.push({
+      campaign: mapCampaignRow(campaignRow),
+      role: row.role === "gm" ? "gm" : "player",
+      displayName: row.display_name,
+    });
+  }
+  entries.sort((a, b) => b.campaign.createdAt.localeCompare(a.campaign.createdAt));
+  return { ok: true, data: entries };
 }
 
 export async function updateMyMemberProfileRemote(

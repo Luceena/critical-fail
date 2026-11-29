@@ -31,6 +31,7 @@ import {
 } from "@/lib/ui/color";
 import { cn } from "@/lib/utils";
 import {
+  isAllowed,
   useCharacterStore,
   useCombatStore,
   useRoomStore,
@@ -292,7 +293,13 @@ export function InitiativeTracker() {
                 const isChecked = combatant.tokenId
                   ? checkedTokenIds.includes(combatant.tokenId)
                   : false;
-                const canEditInit = isGm || combatant.disposition === "ally";
+                const canEditInit =
+                  isGm ||
+                  (combatant.characterId !== null &&
+                    isAllowed({
+                      kind: "set_character_initiative",
+                      characterId: combatant.characterId,
+                    }));
                 const portraitColor =
                   tok?.color ??
                   (combatant.disposition === "hostile"

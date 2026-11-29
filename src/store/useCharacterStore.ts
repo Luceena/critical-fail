@@ -28,7 +28,8 @@ import {
 } from "@/lib/realtime";
 import {
   deleteCharacterFromSupabase,
-  upsertCharacterToSupabase,
+  insertCharacterToSupabase,
+  updateCharacterInSupabase,
 } from "@/lib/supabase";
 import type {
   AbilityKey,
@@ -49,6 +50,19 @@ import {
   useRoomStore,
 } from "./useRoomStore";
 import { useSceneStore } from "./useSceneStore";
+import { guardAction } from "./roleGuard";
+
+export interface CharacterWriteOptions {
+  /** A ação chamadora já autorizou (efeito colateral, ex.: avanço de turno). */
+  trusted?: boolean;
+  /** Não grava no Supabase (o servidor já gravou via RPC). */
+  skipRemote?: boolean;
+}
+
+/** Usar/editar um personagem: Mestre ou dono da ficha. */
+function canUseCharacter(characterId: string): boolean {
+  return guardAction({ kind: "edit_character", characterId });
+}
 
 export interface CharacterStoreState {
   campaignId: string | null;
@@ -66,6 +80,7 @@ export interface CharacterStoreState {
   updateCharacterSheet: (
     characterId: string,
     updater: (prev: CharacterSheetData) => CharacterSheetData,
+    options?: CharacterWriteOptions,
   ) => CampaignCharacter | null;
   createNewCharacter: (overrides?: Partial<CharacterSheetData>) => CampaignCharacter;
   importCharacterJson: (jsonText: string) => CampaignCharacter;
@@ -152,9 +167,12 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
 
   setSheetRollMode: (sheetRollMode: RollMode) => set({ sheetRollMode }),
 
-  updateCharacterSheet: (characterId, updater) => {
+  updateCharacterSheet: (characterId, updater, options = {}) => {
     const { campaignId, characters } = get();
     if (!campaignId) {
+      return null;
+    }
+    if (!options.trusted && !canUseCharacter(characterId)) {
       return null;
     }
 
@@ -176,7 +194,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
 
     saveCampaignCharacters(campaignId, nextList);
     set({ characters: nextList });
-    void upsertCharacterToSupabase(updatedRecord);
+    if (!options.skipRemote) {
+      void updateCharacterInSupabase(updatedRecord);
+    }
     broadcastCharacterUpsertToRoom(updatedRecord);
 
     // Se o estado de Concentração mudou (ex.: desmarcou manualmente, falhou save ou caiu a 0 PV),
@@ -214,7 +234,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       activeCharacterId: created.id,
       isSheetOpen: true,
     });
-    void upsertCharacterToSupabase(created);
+    void insertCharacterToSupabase(created);
     broadcastCharacterUpsertToRoom(created);
     return created;
   },
@@ -227,6 +247,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   deleteCharacter: (characterId: string) => {
     const { campaignId, characters, activeCharacterId } = get();
     if (!campaignId || characters.length <= 1) {
+      return;
+    }
+    if (!canUseCharacter(characterId)) {
       return;
     }
 
@@ -249,6 +272,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     const { characters, sheetRollMode } = get();
     const char = characters.find((c) => c.id === characterId);
     if (!char) {
+      return;
+    }
+    if (!canUseCharacter(characterId)) {
       return;
     }
 
@@ -281,6 +307,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     const { characters, sheetRollMode } = get();
     const char = characters.find((c) => c.id === characterId);
     if (!char) {
+      return;
+    }
+    if (!canUseCharacter(characterId)) {
       return;
     }
 
@@ -316,6 +345,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     const { characters, sheetRollMode } = get();
     const char = characters.find((c) => c.id === characterId);
     if (!char) {
+      return;
+    }
+    if (!canUseCharacter(characterId)) {
       return;
     }
 
@@ -367,6 +399,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     if (!char) {
       return;
     }
+    if (!canUseCharacter(characterId)) {
+      return;
+    }
 
     const rank = char.sheet.skills[skill] ?? "none";
     const bonus = calculateSkillBonus({
@@ -404,6 +439,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     const { characters, sheetRollMode } = get();
     const char = characters.find((c) => c.id === characterId);
     if (!char) {
+      return;
+    }
+    if (!canUseCharacter(characterId)) {
       return;
     }
 
@@ -461,6 +499,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     if (!char) {
       return;
     }
+    if (!canUseCharacter(characterId)) {
+      return;
+    }
 
     const stats = buildWeaponAttackStats(char.sheet, weapon);
     const test = performD20Test({
@@ -502,6 +543,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     const { characters, sheetRollMode } = get();
     const char = characters.find((c) => c.id === characterId);
     if (!char) {
+      return;
+    }
+    if (!canUseCharacter(characterId)) {
       return;
     }
 
@@ -656,6 +700,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     if (!char) {
       return;
     }
+    if (!canUseCharacter(characterId)) {
+      return;
+    }
 
     const potionRoll = rollDice("2d4 + 2");
     get().updateCharacterSheet(characterId, (prev) => {
@@ -693,6 +740,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     const { characters } = get();
     const char = characters.find((c) => c.id === characterId);
     if (!char) {
+      return;
+    }
+    if (!canUseCharacter(characterId)) {
       return;
     }
 
@@ -749,6 +799,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   },
 
   healCharacter: (characterId, amount) => {
+    if (!canUseCharacter(characterId)) {
+      return;
+    }
     if (amount <= 0) {
       return;
     }
@@ -767,6 +820,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   },
 
   grantTempHpToCharacter: (characterId, amount) => {
+    if (!canUseCharacter(characterId)) {
+      return;
+    }
     if (amount <= 0) {
       return;
     }
@@ -780,6 +836,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     const { characters } = get();
     const char = characters.find((c) => c.id === characterId);
     if (!char || diceToSpend <= 0) {
+      return;
+    }
+    if (!canUseCharacter(characterId)) {
       return;
     }
 
@@ -826,6 +885,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     if (!char) {
       return;
     }
+    if (!canUseCharacter(characterId)) {
+      return;
+    }
 
     const updated = get().updateCharacterSheet(characterId, (prev) =>
       applyFullLongRestToSheet(prev),
@@ -842,6 +904,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   },
 
   toggleActionSlot: (characterId, slot) => {
+    if (!canUseCharacter(characterId)) {
+      return;
+    }
     get().updateCharacterSheet(characterId, (prev) => ({
       ...prev,
       actionEconomy: {
@@ -852,6 +917,9 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   },
 
   resetTurnEconomy: (characterId) => {
+    if (!canUseCharacter(characterId)) {
+      return;
+    }
     get().updateCharacterSheet(characterId, (prev) => ({
       ...prev,
       actionEconomy: createFreshActionEconomy(),

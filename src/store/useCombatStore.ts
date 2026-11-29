@@ -6,7 +6,9 @@ import {
   applyHealing,
   applyTempHp,
   calculateInitiativeBonus,
+  GM_ONLY_DENIED_MESSAGE,
   conditionBreaksConcentration,
+  createFreshActionEconomy,
   getAbilityModifier,
   getInitiativeModifiersFromConditions,
   parseBestiaryFromJson,
@@ -24,7 +26,11 @@ import {
   saveCampaignGmNotes,
   saveCampaignHandouts,
 } from "@/lib/realtime";
-import { updateCampaignEncounterInSupabase } from "@/lib/supabase";
+import {
+  endOwnTurnRemote,
+  saveGmEncounterRemote,
+  upsertOwnInitiativeRemote,
+} from "@/lib/supabase";
 import type {
   ActiveCondition,
   CampaignCharacter,
@@ -44,6 +50,12 @@ import {
   useRoomStore,
 } from "./useRoomStore";
 import { useSceneStore } from "./useSceneStore";
+import {
+  currentRole,
+  guardAction,
+  isAllowed,
+  isSupabaseSession,
+} from "./roleGuard";
 
 export interface CombatStoreState {
   campaignId: string | null;
@@ -117,15 +129,73 @@ export interface CombatStoreState {
   closeHandoutForEveryone: () => void;
 }
 
+/**
+ * Grava e propaga o encontro (caminho do Mestre).
+ * No Supabase, grava o encontro completo + projeção via `gm_save_encounter` e só
+ * então avisa os pares (outros Mestres relêem do banco ao receber o aviso).
+ */
 function persistAndSyncEncounter(
   campaignId: string | null,
   encounter: CombatEncounterState,
 ): void {
   if (campaignId) {
     saveCampaignEncounter(campaignId, encounter);
-    void updateCampaignEncounterInSupabase(campaignId, encounter);
+  }
+  if (campaignId && isSupabaseSession()) {
+    void saveGmEncounterRemote(campaignId, encounter).then((res) => {
+      if (!res.ok) {
+        useRoomStore.getState().pushNotice(res.error);
+        return;
+      }
+      broadcastCombatUpdateToRoom(encounter);
+    });
+    return;
   }
   broadcastCombatUpdateToRoom(encounter);
+}
+
+/** Jogador no Supabase: aplica o encontro visível devolvido por uma RPC. */
+function applyPlayerEncounter(
+  campaignId: string,
+  encounter: CombatEncounterState,
+): void {
+  saveCampaignEncounter(campaignId, encounter);
+  useCombatStore.setState({ encounter, isTurnOrderOpen: true });
+  broadcastCombatUpdateToRoom(encounter);
+}
+
+function isPlayerOnServer(): boolean {
+  return isSupabaseSession() && currentRole() !== "gm";
+}
+
+/** Ações do Escudo do Mestre que retornam valor: recusa lançando erro. */
+function assertGmPrivateAccess(): void {
+  if (!guardAction({ kind: "edit_gm_private" })) {
+    throw new Error(GM_ONLY_DENIED_MESSAGE);
+  }
+}
+
+/** Condições em tokens: exclusivas do Mestre. */
+function guardTokenConditions(tokenId: string): boolean {
+  const sceneState = useSceneStore.getState();
+  const tok = sceneState.scenes
+    .find((s) => s.id === sceneState.activeSceneId)
+    ?.tokensState.tokens.find((t) => t.id === tokenId);
+  return guardAction({
+    kind: "edit_token_conditions",
+    token: tok ?? { characterId: null, ownerMemberId: null },
+  });
+}
+
+/** Iniciativa de um combatente: Mestre sempre; jogador só a do próprio personagem. */
+function guardCombatantInitiative(target: CombatantEntry): boolean {
+  if (!target.characterId) {
+    return guardAction({ kind: "manage_encounter" });
+  }
+  return guardAction({
+    kind: "set_character_initiative",
+    characterId: target.characterId,
+  });
 }
 
 export const useCombatStore = create<CombatStoreState>((set, get) => ({
@@ -159,7 +229,11 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
     });
   },
 
-  openGmScreen: () => set({ isGmScreenOpen: true }),
+  openGmScreen: () => {
+    if (isAllowed({ kind: "edit_gm_private" })) {
+      set({ isGmScreenOpen: true });
+    }
+  },
   closeGmScreen: () => set({ isGmScreenOpen: false }),
   openTurnOrder: () => set({ isTurnOrderOpen: true }),
   closeTurnOrder: () => set({ isTurnOrderOpen: false }),
@@ -167,6 +241,9 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
     set((state) => ({ isTurnOrderOpen: !state.isTurnOrderOpen })),
 
   startEncounterFromActiveScene: () => {
+    if (!guardAction({ kind: "manage_encounter" })) {
+      return;
+    }
     const { campaignId } = get();
     const sceneState = useSceneStore.getState();
     const activeScene = sceneState.scenes.find(
@@ -243,6 +320,9 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   endEncounter: () => {
+    if (!guardAction({ kind: "manage_encounter" })) {
+      return;
+    }
     const { campaignId } = get();
     const ended: CombatEncounterState = {
       active: false,
@@ -259,6 +339,9 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   addTokenToEncounter: (tokenId: string) => {
+    if (!guardAction({ kind: "manage_encounter" })) {
+      return;
+    }
     const { campaignId, encounter } = get();
     if (encounter.combatants.some((c) => c.tokenId === tokenId)) {
       set({ isTurnOrderOpen: true });
@@ -322,11 +405,42 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   upsertCharacterInitiative: ({ character, initiativeTotal, tokenId }) => {
+    if (
+      !guardAction({
+        kind: "set_character_initiative",
+        characterId: character.id,
+      })
+    ) {
+      return;
+    }
     const { campaignId, encounter } = get();
     const sceneState = useSceneStore.getState();
     const activeScene = sceneState.scenes.find(
       (s) => s.id === sceneState.activeSceneId,
     );
+
+    if (campaignId && isPlayerOnServer()) {
+      void upsertOwnInitiativeRemote({
+        campaignId,
+        characterId: character.id,
+        initiativeTotal,
+        dexModifier: calculateInitiativeBonus(character.sheet),
+        tokenId:
+          tokenId ??
+          activeScene?.tokensState.tokens.find(
+            (t) => t.characterId === character.id,
+          )?.id ??
+          null,
+        sceneId: activeScene?.id ?? null,
+      }).then((res) => {
+        if (res.ok) {
+          applyPlayerEncounter(campaignId, res.data);
+        } else {
+          useRoomStore.getState().pushNotice(res.error);
+        }
+      });
+      return;
+    }
     const linkedToken = tokenId
       ? activeScene?.tokensState.tokens.find((t) => t.id === tokenId)
       : activeScene?.tokensState.tokens.find(
@@ -407,7 +521,28 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
     }
     const cleanTotal = Math.trunc(newTotal);
     const { campaignId, encounter } = get();
-    if (!encounter.combatants.some((c) => c.id === combatantId)) {
+    const target = encounter.combatants.find((c) => c.id === combatantId);
+    if (!target) {
+      return;
+    }
+    if (!guardCombatantInitiative(target)) {
+      return;
+    }
+    if (campaignId && isPlayerOnServer() && target.characterId) {
+      void upsertOwnInitiativeRemote({
+        campaignId,
+        characterId: target.characterId,
+        initiativeTotal: cleanTotal,
+        dexModifier: target.dexModifier,
+        tokenId: target.tokenId,
+        sceneId: encounter.sceneId,
+      }).then((res) => {
+        if (res.ok) {
+          applyPlayerEncounter(campaignId, res.data);
+        } else {
+          useRoomStore.getState().pushNotice(res.error);
+        }
+      });
       return;
     }
 
@@ -437,6 +572,9 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   removeCombatant: (combatantId: string) => {
+    if (!guardAction({ kind: "manage_encounter" })) {
+      return;
+    }
     const { campaignId, encounter } = get();
     const nextList = encounter.combatants.filter((c) => c.id !== combatantId);
     const nextEncounter: CombatEncounterState = {
@@ -455,7 +593,7 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   rollCombatantInitiative: (combatantId: string) => {
     const { campaignId, encounter } = get();
     const target = encounter.combatants.find((c) => c.id === combatantId);
-    if (!target) {
+    if (!target || !guardCombatantInitiative(target)) {
       return;
     }
 
@@ -474,6 +612,41 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
       advantageCount: initMods.advantageCount,
       disadvantageCount: initMods.disadvantageCount,
     });
+
+    // Rolagem pública primeiro (mantém sigilo se for criatura oculta)
+    const announceRoll = () =>
+      useRoomStore.getState().sendRoll({
+        expression: test.roll.expression,
+        visibility: target.hiddenFromPlayers ? "gm_only" : "public",
+        authorOverrideName: target.name,
+        flavor: "Iniciativa",
+        precomputedRoll: test.roll,
+        d20Test: {
+          kind: "ability_check",
+          rollMode: test.rollMode,
+          exhaustion: test.exhaustion,
+          exhaustionPenalty: test.exhaustionPenalty,
+        },
+      });
+
+    if (campaignId && isPlayerOnServer() && target.characterId) {
+      announceRoll();
+      void upsertOwnInitiativeRemote({
+        campaignId,
+        characterId: target.characterId,
+        initiativeTotal: test.total,
+        dexModifier: target.dexModifier,
+        tokenId: target.tokenId,
+        sceneId: encounter.sceneId,
+      }).then((res) => {
+        if (res.ok) {
+          applyPlayerEncounter(campaignId, res.data);
+        } else {
+          useRoomStore.getState().pushNotice(res.error);
+        }
+      });
+      return;
+    }
 
     const currentActiveId =
       encounter.combatants[encounter.activeTurnIndex]?.id ?? null;
@@ -498,24 +671,13 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
 
     set({ encounter: nextEncounter });
     persistAndSyncEncounter(campaignId, nextEncounter);
-
-    // Mantém sigilo se for criatura oculta
-    useRoomStore.getState().sendRoll({
-      expression: test.roll.expression,
-      visibility: target.hiddenFromPlayers ? "gm_only" : "public",
-      authorOverrideName: target.name,
-      flavor: "Iniciativa",
-      precomputedRoll: test.roll,
-      d20Test: {
-        kind: "ability_check",
-        rollMode: test.rollMode,
-        exhaustion: test.exhaustion,
-        exhaustionPenalty: test.exhaustionPenalty,
-      },
-    });
+    announceRoll();
   },
 
   rollAllMonstersInitiative: () => {
+    if (!guardAction({ kind: "manage_encounter" })) {
+      return;
+    }
     const { campaignId, encounter } = get();
     if (!encounter.active) {
       return;
@@ -557,6 +719,69 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
     if (!encounter.active || encounter.combatants.length === 0) {
       return;
     }
+    const current =
+      encounter.activeTurnIndex >= 0
+        ? (encounter.combatants[encounter.activeTurnIndex] ?? null)
+        : null;
+    if (
+      !guardAction({
+        kind: "advance_turn",
+        activeCharacterId: current?.characterId ?? null,
+      })
+    ) {
+      return;
+    }
+
+    // Jogador no Supabase: o servidor confere a posse do turno e avança.
+    if (campaignId && isPlayerOnServer()) {
+      void endOwnTurnRemote(campaignId).then((res) => {
+        if (!res.ok) {
+          useRoomStore.getState().pushNotice(res.error);
+          return;
+        }
+        const { encounter: visible, activeCombatant, expiredConditions } =
+          res.data;
+        applyPlayerEncounter(campaignId, visible);
+        if (!activeCombatant) {
+          return;
+        }
+        // Reflete localmente o que o servidor já gravou (sem regravar).
+        if (activeCombatant.characterId) {
+          useCharacterStore.getState().updateCharacterSheet(
+            activeCombatant.characterId,
+            (prev) => ({ ...prev, actionEconomy: createFreshActionEconomy() }),
+            { trusted: true, skipRemote: true },
+          );
+        }
+        if (activeCombatant.tokenId && expiredConditions.length > 0) {
+          useSceneStore.getState().updateActiveScene(
+            (scene) => ({
+              ...scene,
+              tokensState: {
+                ...scene.tokensState,
+                tokens: scene.tokensState.tokens.map((t) =>
+                  t.id === activeCombatant.tokenId
+                    ? { ...t, conditions: activeCombatant.conditions }
+                    : t,
+                ),
+              },
+            }),
+            { trusted: true, skipRemote: true },
+          );
+        }
+        const expiredNote =
+          expiredConditions.length > 0
+            ? ` (Expirou: ${expiredConditions.join(", ")})`
+            : "";
+        useRoomStore
+          .getState()
+          .sendChatMessage(
+            `▶️ Rodada ${visible.round} · Turno de ${activeCombatant.name}${expiredNote}`,
+            "public",
+          );
+      });
+      return;
+    }
 
     const outcome = advanceCombatTurn(encounter);
     set({ encounter: outcome.state });
@@ -567,24 +792,31 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
       return;
     }
 
-    // Renova Economia de Ação do personagem ativo
+    // Renova Economia de Ação do personagem ativo (efeito do avanço autorizado)
     if (active.characterId) {
-      useCharacterStore.getState().resetTurnEconomy(active.characterId);
+      useCharacterStore.getState().updateCharacterSheet(
+        active.characterId,
+        (prev) => ({ ...prev, actionEconomy: createFreshActionEconomy() }),
+        { trusted: true },
+      );
     }
 
     // Sincroniza condições expiradas de volta no token da cena
     if (active.tokenId && outcome.expiredConditions.length > 0) {
-      useSceneStore.getState().updateActiveScene((scene) => ({
-        ...scene,
-        tokensState: {
-          ...scene.tokensState,
-          tokens: scene.tokensState.tokens.map((t) =>
-            t.id === active.tokenId
-              ? { ...t, conditions: active.conditions }
-              : t,
-          ),
-        },
-      }));
+      useSceneStore.getState().updateActiveScene(
+        (scene) => ({
+          ...scene,
+          tokensState: {
+            ...scene.tokensState,
+            tokens: scene.tokensState.tokens.map((t) =>
+              t.id === active.tokenId
+                ? { ...t, conditions: active.conditions }
+                : t,
+            ),
+          },
+        }),
+        { trusted: true },
+      );
     }
 
     // Respeita sigilo de inimigos ocultos ao anunciar turno
@@ -603,6 +835,9 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   previousTurn: () => {
+    if (!guardAction({ kind: "manage_encounter" })) {
+      return;
+    }
     const { campaignId, encounter } = get();
     if (!encounter.active || encounter.combatants.length === 0) {
       return;
@@ -628,10 +863,16 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
 
     const charStore = useCharacterStore.getState();
     const standaloneIds = new Set<string>();
+    let deniedCount = 0;
 
     for (const tokId of tokenIds) {
       const tok = activeScene.tokensState.tokens.find((t) => t.id === tokId);
       if (!tok) {
+        continue;
+      }
+      // Mestre: qualquer alvo. Jogador: só tokens dos próprios personagens.
+      if (!isAllowed({ kind: "apply_vital_change", token: tok })) {
+        deniedCount += 1;
         continue;
       }
       if (tok.characterId) {
@@ -645,6 +886,16 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
       } else {
         standaloneIds.add(tok.id);
       }
+    }
+
+    if (deniedCount > 0) {
+      useRoomStore
+        .getState()
+        .pushNotice(
+          deniedCount === tokenIds.length
+            ? "Só o Mestre aplica dano, cura ou PV Temporários nesses alvos."
+            : `${deniedCount} alvo(s) ignorado(s): só o Mestre altera PV de criaturas que não são suas.`,
+        );
     }
 
     if (standaloneIds.size === 0) {
@@ -725,6 +976,9 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   upsertTokenCondition: (tokenId, key, remainingRounds) => {
+    if (!guardTokenConditions(tokenId)) {
+      return;
+    }
     const { campaignId, encounter } = get();
     const breaksConc = conditionBreaksConcentration(key);
 
@@ -785,6 +1039,9 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   removeTokenCondition: (tokenId, key) => {
+    if (!guardTokenConditions(tokenId)) {
+      return;
+    }
     const { campaignId, encounter } = get();
 
     useSceneStore.getState().updateActiveScene((scene) => ({
@@ -820,6 +1077,9 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   spawnMonsterToActiveScene: (monster, options = {}) => {
+    if (!guardAction({ kind: "edit_gm_private" })) {
+      return;
+    }
     const hidden = Boolean(options.hiddenFromPlayers);
     const sceneStore = useSceneStore.getState();
 
@@ -893,6 +1153,9 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   rollMonsterAttack: (monster, attack, visibility) => {
+    if (!guardAction({ kind: "edit_gm_private" })) {
+      return;
+    }
     const test = performD20Test({
       kind: "attack",
       abilityModifier: attack.attackBonus,
@@ -915,6 +1178,7 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   addCustomMonster: (monsterInput) => {
+    assertGmPrivateAccess();
     const { campaignId, bestiary } = get();
     const created: MonsterStatBlock = {
       ...monsterInput,
@@ -929,6 +1193,7 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   importBestiaryJson: (jsonText) => {
+    assertGmPrivateAccess();
     const { campaignId, bestiary } = get();
     const imported = parseBestiaryFromJson(jsonText);
     const existingIds = new Set(bestiary.map((m) => m.id));
@@ -946,6 +1211,9 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   deleteMonsterFromBestiary: (monsterId) => {
+    if (!guardAction({ kind: "edit_gm_private" })) {
+      return;
+    }
     const { campaignId, bestiary } = get();
     if (bestiary.length <= 1) {
       return;
@@ -958,6 +1226,9 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   setGmNotes: (gmNotes) => {
+    if (!guardAction({ kind: "edit_gm_private" })) {
+      return;
+    }
     const { campaignId } = get();
     if (campaignId) {
       saveCampaignGmNotes(campaignId, gmNotes);
@@ -966,6 +1237,7 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   createAndShareHandout: ({ title, content, imageUrl, shareNow }) => {
+    assertGmPrivateAccess();
     const { campaignId, handouts } = get();
     const self = useRoomStore.getState().self;
 
@@ -1002,6 +1274,9 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   },
 
   shareExistingHandout: (handoutId) => {
+    if (!guardAction({ kind: "edit_gm_private" })) {
+      return;
+    }
     const target = get().handouts.find((h) => h.id === handoutId);
     if (!target) {
       return;
@@ -1013,6 +1288,9 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
   dismissHandoutLocal: () => set({ activeSharedHandout: null }),
 
   closeHandoutForEveryone: () => {
+    if (!guardAction({ kind: "edit_gm_private" })) {
+      return;
+    }
     set({ activeSharedHandout: null });
     broadcastHandoutShareToRoom(null);
   },

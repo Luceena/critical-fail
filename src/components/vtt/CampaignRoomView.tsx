@@ -9,10 +9,13 @@ import {
   Copy,
   Crown,
   Database,
+  FlaskConical,
+  Loader2,
   MessageSquare,
   Settings2,
   Shield,
   WifiOff,
+  X,
 } from "lucide-react";
 import { ChatRollerPanel } from "@/components/chat";
 import {
@@ -53,7 +56,9 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
   const runtimeMode = useRoomStore((state) => state.runtimeMode);
   const connectionState = useRoomStore((state) => state.connectionState);
   const joinRoom = useRoomStore((state) => state.joinRoom);
-  const setSelfRole = useRoomStore((state) => state.setSelfRole);
+  const setDemoRole = useRoomStore((state) => state.setDemoRole);
+  const membershipStatus = useRoomStore((state) => state.membershipStatus);
+  const membershipError = useRoomStore((state) => state.membershipError);
   const setSelfDisplayName = useRoomStore((state) => state.setSelfDisplayName);
 
   const initCampaignCharacters = useCharacterStore(
@@ -125,6 +130,40 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
   // Deslocamento dos painéis direitos conforme o chat está aberto
   const rightInset = chatOpen ? "lg:right-[372px]" : "lg:right-4";
 
+  if (membershipStatus === "pending") {
+    return (
+      <div className="flex min-h-screen items-center justify-center gap-2 bg-ink text-sm text-slate-400">
+        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+        Conferindo seu acesso à mesa...
+      </div>
+    );
+  }
+
+  if (membershipStatus === "not_member" || membershipStatus === "error") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-ink p-6 text-slate-100">
+        <div className="frame max-w-md space-y-4 p-6 text-center">
+          <h1 className="font-display text-lg font-bold">
+            {membershipStatus === "error"
+              ? "Não foi possível abrir a mesa"
+              : "Você não faz parte desta mesa"}
+          </h1>
+          <p className="text-sm text-slate-300">
+            {membershipError ??
+              "Peça o código de convite ao Mestre e entre pela tela inicial."}
+          </p>
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 rounded-md border border-bronze px-3 py-2 text-sm font-bold text-amber-300 hover:border-gold"
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            Voltar ao lobby
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="relative h-screen w-full overflow-hidden bg-ink text-slate-100">
       {/* PALCO: mapa tático em tela cheia, trilho de ferramentas e popovers */}
@@ -172,6 +211,19 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
           </div>
         </div>
       </header>
+
+      {runtimeMode === "local-demo" && (
+        <p
+          role="note"
+          className="absolute top-[68px] left-4 z-30 inline-flex items-center gap-1.5 rounded border border-sky-500/40 bg-sky-950/90 px-2.5 py-1 text-xs font-semibold text-sky-200"
+          title="Sem Supabase configurado, o papel é escolhido em cada aba para testar Mestre e Jogador lado a lado."
+        >
+          <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
+          Modo de teste local: papéis não são verificados
+        </p>
+      )}
+
+      <RoomNotices />
 
       {/* TOPO CENTRO: ordem de iniciativa em medalhões */}
       <InitiativeRibbon />
@@ -283,43 +335,53 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
               </div>
             </form>
 
-            <div className="space-y-1.5">
-              <span className="label-caps block">Perfil desta aba</span>
-              <div
-                role="group"
-                aria-label="Alternar perfil desta aba"
-                className="grid grid-cols-2 gap-1 rounded border border-slate-800 bg-slate-950 p-1"
-              >
-                <button
-                  type="button"
-                  onClick={() => setSelfRole("gm")}
-                  aria-pressed={self.role === "gm"}
-                  className={cn(
-                    "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded py-1.5 text-xs font-bold transition-colors",
-                    self.role === "gm"
-                      ? "bg-amber-900 text-amber-200 ring-1 ring-amber-500"
-                      : "text-slate-400 hover:text-slate-200",
-                  )}
+            {runtimeMode === "supabase" ? (
+              <RoomMembersPanel />
+            ) : (
+              <div className="space-y-1.5">
+                <span className="label-caps block">
+                  Perfil desta aba (modo de teste)
+                </span>
+                <div
+                  role="group"
+                  aria-label="Alternar perfil desta aba"
+                  className="grid grid-cols-2 gap-1 rounded border border-slate-800 bg-slate-950 p-1"
                 >
-                  <Crown className="h-3.5 w-3.5" aria-hidden="true" />
-                  Mestre
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelfRole("player")}
-                  aria-pressed={self.role === "player"}
-                  className={cn(
-                    "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded py-1.5 text-xs font-bold transition-colors",
-                    self.role === "player"
-                      ? "bg-emerald-900 text-emerald-200 ring-1 ring-emerald-500"
-                      : "text-slate-400 hover:text-slate-200",
-                  )}
-                >
-                  <Shield className="h-3.5 w-3.5" aria-hidden="true" />
-                  Jogador
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setDemoRole("gm")}
+                    aria-pressed={self.role === "gm"}
+                    className={cn(
+                      "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded py-1.5 text-xs font-bold transition-colors",
+                      self.role === "gm"
+                        ? "bg-amber-900 text-amber-200 ring-1 ring-amber-500"
+                        : "text-slate-400 hover:text-slate-200",
+                    )}
+                  >
+                    <Crown className="h-3.5 w-3.5" aria-hidden="true" />
+                    Mestre
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDemoRole("player")}
+                    aria-pressed={self.role === "player"}
+                    className={cn(
+                      "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded py-1.5 text-xs font-bold transition-colors",
+                      self.role === "player"
+                        ? "bg-emerald-900 text-emerald-200 ring-1 ring-emerald-500"
+                        : "text-slate-400 hover:text-slate-200",
+                    )}
+                  >
+                    <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+                    Jogador
+                  </button>
+                </div>
+                <p className="text-xs text-slate-500">
+                  Sem Supabase, qualquer aba pode ser Mestre. Útil para testar com
+                  duas abas.
+                </p>
               </div>
-            </div>
+            )}
 
             <div className="space-y-1.5">
               <span className="label-caps block">Unidade de distância</span>
@@ -341,7 +403,7 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
                     className="h-3.5 w-3.5 text-sky-400"
                     aria-hidden="true"
                   />
-                  Modo demo local (multi-abas)
+                  Modo de teste local (multi-abas, sem verificação)
                 </>
               )}
             </p>
@@ -391,6 +453,137 @@ export function CampaignRoomView({ campaignId }: { campaignId: string }) {
       <CharacterSheetDrawer />
       <GmScreenDrawer />
       <HandoutModal />
+    </div>
+  );
+}
+
+const NOTICE_TTL_MS = 4500;
+
+/** Avisos locais (ex.: "Ação restrita ao Mestre."), somem sozinhos. */
+function RoomNotices() {
+  const notices = useRoomStore((state) => state.notices);
+  const dismissNotice = useRoomStore((state) => state.dismissNotice);
+
+  useEffect(() => {
+    if (notices.length === 0) {
+      return;
+    }
+    const oldest = notices[0]!;
+    const wait = Math.max(0, oldest.createdAt + NOTICE_TTL_MS - Date.now());
+    const timer = setTimeout(() => dismissNotice(oldest.id), wait);
+    return () => clearTimeout(timer);
+  }, [notices, dismissNotice]);
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="pointer-events-none absolute top-[92px] left-1/2 z-40 flex -translate-x-1/2 flex-col items-center gap-1.5"
+    >
+      {notices.map((notice) => (
+        <div
+          key={notice.id}
+          className="frame pointer-events-auto flex items-center gap-2 px-3 py-2 text-sm text-amber-100"
+        >
+          <Shield className="h-4 w-4 text-amber-400" aria-hidden="true" />
+          <span>{notice.text}</span>
+          <button
+            type="button"
+            onClick={() => dismissNotice(notice.id)}
+            aria-label="Fechar aviso"
+            className="cursor-pointer text-slate-400 hover:text-slate-100"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Supabase: papel vindo de campaign_members; o Mestre promove/rebaixa. */
+function RoomMembersPanel() {
+  const self = useRoomStore((state) => state.self);
+  const members = useRoomStore((state) => state.members);
+  const setMemberRole = useRoomStore((state) => state.setMemberRole);
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const isGm = self?.role === "gm";
+  const gmCount = members.filter((m) => m.role === "gm").length;
+
+  const change = async (memberId: string, role: "gm" | "player") => {
+    setPendingId(memberId);
+    try {
+      await setMemberRole(memberId, role);
+    } finally {
+      setPendingId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-2">
+      <span className="label-caps block">Seu papel nesta mesa</span>
+      <p
+        className={cn(
+          "inline-flex items-center gap-1.5 rounded px-2 py-1 text-xs font-bold",
+          isGm
+            ? "bg-amber-900 text-amber-200 ring-1 ring-amber-500"
+            : "bg-emerald-900 text-emerald-200 ring-1 ring-emerald-500",
+        )}
+      >
+        {isGm ? (
+          <Crown className="h-3.5 w-3.5" aria-hidden="true" />
+        ) : (
+          <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+        )}
+        {isGm ? "Mestre" : "Jogador"}
+      </p>
+      {members.length > 0 && (
+        <ul aria-label="Membros da mesa" className="max-h-48 space-y-1 overflow-y-auto">
+          {members.map((member) => {
+            const isMe = member.id === self?.memberId;
+            const memberIsGm = member.role === "gm";
+            const isLastGm = memberIsGm && gmCount <= 1;
+            return (
+              <li
+                key={member.id}
+                className="flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950 px-2 py-1.5 text-xs"
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: member.color }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate text-slate-200">
+                    {member.displayName}
+                    {isMe ? " (você)" : ""}
+                  </span>
+                  {memberIsGm && (
+                    <Crown className="h-3 w-3 shrink-0 text-amber-400" aria-label="Mestre" />
+                  )}
+                </span>
+                {isGm && !isLastGm && (
+                  <button
+                    type="button"
+                    disabled={pendingId === member.id}
+                    onClick={() =>
+                      void change(member.id, memberIsGm ? "player" : "gm")
+                    }
+                    className="shrink-0 cursor-pointer rounded border border-slate-700 px-1.5 py-0.5 font-semibold text-slate-300 hover:border-amber-500 disabled:opacity-50"
+                  >
+                    {memberIsGm ? "Rebaixar" : "Promover a Mestre"}
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {!isGm && (
+        <p className="text-xs text-slate-500">
+          Só o Mestre pode promover alguém a Mestre.
+        </p>
+      )}
     </div>
   );
 }

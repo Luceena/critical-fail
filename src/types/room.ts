@@ -227,6 +227,8 @@ export interface PlacedAreaTemplate {
   attachedTokenId?: string | null;
   casterCharacterId?: string | null;
   concentrationLinked?: boolean;
+  /** Membro que colocou o template (gravado pelo servidor para jogadores). */
+  placedByMemberId?: string | null;
 }
 
 /**
@@ -302,6 +304,11 @@ export interface CombatEncounterState {
   round: number;
   activeTurnIndex: number;
   combatants: CombatantEntry[];
+  /**
+   * Só na projeção para jogadores: o turno ativo pertence a um combatente oculto
+   * (`activeTurnIndex` fica `-1`).
+   */
+  hiddenTurnActive?: boolean;
 }
 
 export interface MonsterAttackAction {
@@ -429,3 +436,39 @@ export interface RoomLogEntry {
   payload: RollLogPayload;
   createdAt: string;
 }
+
+// ============================================================================
+// Papéis no servidor (Supabase): vínculo de membro e escritas de jogador
+// ============================================================================
+
+/**
+ * Linha de `campaign_members` (o papel vem do servidor no modo Supabase).
+ */
+export interface CampaignMemberSummary {
+  id: string;
+  campaignId: string;
+  userId: string;
+  displayName: string;
+  role: MemberRole;
+  color: string;
+}
+
+/**
+ * Operações de cena que um jogador pode gravar (RPC `player_scene_op`).
+ * O servidor confere posse do token/personagem antes de aplicar.
+ */
+export type PlayerSceneOp =
+  | { kind: "move_token"; tokenId: string; xFeet: number; yFeet: number }
+  | { kind: "add_own_token"; token: SceneToken }
+  | {
+      kind: "place_template";
+      template: PlacedAreaTemplate;
+      /** Remove Emanation anterior no mesmo token / concentração anterior do conjurador. */
+      replaceExisting?: boolean;
+    }
+  | { kind: "remove_own_template"; templateId: string }
+  | {
+      kind: "set_own_concentration";
+      characterId: string;
+      isConcentrating: boolean;
+    };

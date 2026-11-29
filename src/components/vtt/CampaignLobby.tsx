@@ -32,10 +32,17 @@ import {
   saveTabParticipant,
 } from "@/lib/realtime";
 import {
-  fetchCampaignByIdOrInviteFromSupabase,
+  createCampaignRemote,
+  ensureAnonymousSession,
+  getCurrentUserId,
   getRuntimeMode,
-  upsertCampaignToSupabase,
+  getTurnstileSiteKey,
+  joinCampaignRemote,
+  openOrCreateDemoCampaignRemote,
+  type RemoteMembership,
+  type RemoteResult,
 } from "@/lib/supabase";
+import { TurnstileWidget } from "@/components/vtt/TurnstileWidget";
 import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/store/usePreferencesStore";
 import type { CampaignSummary, DistanceUnit, MemberRole } from "@/types";
@@ -104,9 +111,64 @@ export function CampaignLobby() {
   const [joinRole, setJoinRole] = useState<MemberRole>("player");
   const [joinError, setJoinError] = useState<string | null>(null);
 
+  // Modo Supabase: sessão anônima (e captcha, se configurado) antes de criar/entrar
+  const turnstileSiteKey = runtimeMode === "supabase" ? getTurnstileSiteKey() : null;
+  const [hasSession, setHasSession] = useState<boolean | null>(null);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [lobbyError, setLobbyError] = useState<string | null>(null);
+
   useEffect(() => {
     void usePreferencesStore.persist.rehydrate();
   }, []);
+
+  useEffect(() => {
+    if (runtimeMode !== "supabase") {
+      return;
+    }
+    let cancelled = false;
+    void getCurrentUserId().then((userId) => {
+      if (!cancelled) {
+        setHasSession(Boolean(userId));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [runtimeMode]);
+
+  const needsCaptcha =
+    runtimeMode === "supabase" && Boolean(turnstileSiteKey) && hasSession === false;
+
+  const randomPlayerColor = () =>
+    PARTICIPANT_PALETTE[
+      Math.floor(Math.random() * (PARTICIPANT_PALETTE.length - 1)) + 1
+    ]!;
+
+  /** Supabase: garante sessão e executa a RPC; em sucesso entra na sala. */
+  const runRemote = async (
+    action: () => Promise<RemoteResult<RemoteMembership>>,
+    onError: (message: string) => void,
+  ) => {
+    setBusy(true);
+    try {
+      const session = await ensureAnonymousSession(captchaToken ?? undefined);
+      if (!session.ok) {
+        onError(session.error);
+        return;
+      }
+      setHasSession(true);
+      const result = await action();
+      if (!result.ok) {
+        onError(result.error);
+        return;
+      }
+      saveCampaignSummary(result.data.campaign);
+      router.push(`/campaign/${encodeURIComponent(result.data.campaign.id)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const enterCampaignRoom = (
     campaignId: string,
@@ -133,8 +195,20 @@ export function CampaignLobby() {
   };
 
   const handleQuickDemo = () => {
+    if (runtimeMode === "supabase") {
+      // Reabre a mesa demo em que você já é Mestre, ou cria uma nova
+      setLobbyError(null);
+      void runRemote(
+        () =>
+          openOrCreateDemoCampaignRemote({
+            displayName: creatorName.trim() || "Mestre",
+            color: PARTICIPANT_PALETTE[0]!,
+          }),
+        setLobbyError,
+      );
+      return;
+    }
     saveCampaignSummary(DEMO_CAMPAIGN);
-    void upsertCampaignToSupabase(DEMO_CAMPAIGN);
     // Não força papel fixo caso o usuário queira abrir rápido como Mestre na aba 1
     enterCampaignRoom(DEMO_CAMPAIGN_ID, "Mestre", "gm");
   };
@@ -142,6 +216,21 @@ export function CampaignLobby() {
   const handleCreateCampaign = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const cleanName = newCampaignName.trim() || "Crônicas da Fronteira";
+    if (runtimeMode === "supabase") {
+      setLobbyError(null);
+      setDistanceUnit(newDefaultUnit);
+      void runRemote(
+        () =>
+          createCampaignRemote({
+            name: cleanName,
+            defaultUnit: newDefaultUnit,
+            displayName: creatorName.trim() || "Mestre",
+            color: PARTICIPANT_PALETTE[0]!,
+          }),
+        setLobbyError,
+      );
+      return;
+    }
     const id = slugifyCampaignName(cleanName);
     const created: CampaignSummary = {
       id,
@@ -153,7 +242,6 @@ export function CampaignLobby() {
     };
 
     saveCampaignSummary(created);
-    void upsertCampaignToSupabase(created);
     setDistanceUnit(newDefaultUnit);
     enterCampaignRoom(created.id, creatorName, "gm");
   };
@@ -168,12 +256,17 @@ export function CampaignLobby() {
 
     setJoinError(null);
     if (runtimeMode === "supabase") {
-      const remoteMatched = await fetchCampaignByIdOrInviteFromSupabase(raw);
-      if (remoteMatched) {
-        saveCampaignSummary(remoteMatched);
-        enterCampaignRoom(remoteMatched.id, joinDisplayName, joinRole);
-        return;
-      }
+      // O papel vem do servidor: quem entra pelo código é Jogador
+      await runRemote(
+        () =>
+          joinCampaignRemote({
+            inviteCode: raw,
+            displayName: joinDisplayName.trim() || "Aventureiro",
+            color: randomPlayerColor(),
+          }),
+        setJoinError,
+      );
+      return;
     }
     const matched = findCampaignByIdOrCode(raw);
     const targetId = matched ? matched.id : raw.toLowerCase();
@@ -272,16 +365,44 @@ export function CampaignLobby() {
             <button
               type="button"
               onClick={handleQuickDemo}
-              className="inline-flex cursor-pointer items-center justify-center gap-2.5 rounded-xl bg-amber-500 px-5 py-3.5 text-sm font-extrabold text-slate-950 shadow-[0_6px_20px_rgba(0,0,0,0.5)] transition-all hover:bg-amber-400 active:scale-[0.99]"
+              disabled={busy || (needsCaptcha && !captchaToken)}
+              className="inline-flex cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 items-center justify-center gap-2.5 rounded-xl bg-amber-500 px-5 py-3.5 text-sm font-extrabold text-slate-950 shadow-[0_6px_20px_rgba(0,0,0,0.5)] transition-all hover:bg-amber-400 active:scale-[0.99]"
             >
               <Play className="h-4 w-4 fill-current" aria-hidden="true" />
               Abrir Mesa Demo Rápida
             </button>
             <p className="text-center font-mono text-[11px] text-slate-400">
-              Código: <strong className="text-slate-200">CRIPTA55</strong>
+              {runtimeMode === "supabase" ? (
+                "Reabre a sua mesa demo, se já existir"
+              ) : (
+                <>
+                  Código: <strong className="text-slate-200">CRIPTA55</strong>
+                </>
+              )}
             </p>
           </div>
         </section>
+
+        {runtimeMode === "supabase" && (needsCaptcha || lobbyError) && (
+          <section className="flex flex-col gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/60 p-5">
+            {needsCaptcha && turnstileSiteKey && (
+              <div className="space-y-2">
+                <p className="text-sm text-slate-300">
+                  Confirme que você é humano para criar ou entrar em uma mesa.
+                </p>
+                <TurnstileWidget
+                  siteKey={turnstileSiteKey}
+                  onToken={setCaptchaToken}
+                />
+              </div>
+            )}
+            {lobbyError && (
+              <p role="alert" className="text-sm text-rose-300">
+                {lobbyError}
+              </p>
+            )}
+          </section>
+        )}
 
         {/* Cards: Criar Campanha & Entrar em Campanha */}
         <section className="grid gap-6 lg:grid-cols-2">
@@ -354,7 +475,8 @@ export function CampaignLobby() {
 
             <button
               type="submit"
-              className="mt-6 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2.5 text-sm font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
+              disabled={busy || (needsCaptcha && !captchaToken)}
+              className="mt-6 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-amber-500/40 disabled:cursor-not-allowed disabled:opacity-60 bg-amber-500/15 px-4 py-2.5 text-sm font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
             >
               <Crown className="h-4 w-4" aria-hidden="true" />
               Criar Sala como Mestre
@@ -377,9 +499,15 @@ export function CampaignLobby() {
                     Entrar em Campanha Existente
                   </h2>
                   <p className="text-xs text-slate-400">
-                    Use o código de convite (ex.:{" "}
-                    <code className="font-mono text-slate-200">CRIPTA55</code>)
-                    ou o ID da sala.
+                    {runtimeMode === "supabase" ? (
+                      "Use o código de convite que o Mestre compartilhou. Você entra como Jogador."
+                    ) : (
+                      <>
+                        Use o código de convite (ex.:{" "}
+                        <code className="font-mono text-slate-200">CRIPTA55</code>)
+                        ou o ID da sala.
+                      </>
+                    )}
                   </p>
                 </div>
               </div>
@@ -387,7 +515,9 @@ export function CampaignLobby() {
               <div className="space-y-3 pt-1">
                 <label className="block space-y-1">
                   <span className="text-xs font-medium text-slate-300">
-                    Código de Convite ou ID da Campanha
+                    {runtimeMode === "supabase"
+                      ? "Código de Convite"
+                      : "Código de Convite ou ID da Campanha"}
                   </span>
                   <input
                     type="text"
@@ -398,7 +528,11 @@ export function CampaignLobby() {
                         setJoinError(null);
                       }
                     }}
-                    placeholder="Ex.: CRIPTA55 ou mesa-demo-55e"
+                    placeholder={
+                      runtimeMode === "supabase"
+                        ? "Ex.: K7QX2MZP"
+                        : "Ex.: CRIPTA55 ou mesa-demo-55e"
+                    }
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 placeholder:font-sans placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
                   />
                 </label>
@@ -417,37 +551,39 @@ export function CampaignLobby() {
                     />
                   </label>
 
-                  <div className="space-y-1">
-                    <span className="block text-xs font-medium text-slate-300">
-                      Papel na Sessão
-                    </span>
-                    <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-slate-700 bg-slate-950 p-1">
-                      <button
-                        type="button"
-                        onClick={() => setJoinRole("player")}
-                        className={cn(
-                          "cursor-pointer rounded-md py-1 text-xs font-semibold transition-colors",
-                          joinRole === "player"
-                            ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40"
-                            : "text-slate-400 hover:text-slate-200",
-                        )}
-                      >
-                        Jogador
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setJoinRole("gm")}
-                        className={cn(
-                          "cursor-pointer rounded-md py-1 text-xs font-semibold transition-colors",
-                          joinRole === "gm"
-                            ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
-                            : "text-slate-400 hover:text-slate-200",
-                        )}
-                      >
-                        Mestre
-                      </button>
+                  {runtimeMode !== "supabase" && (
+                    <div className="space-y-1">
+                      <span className="block text-xs font-medium text-slate-300">
+                        Papel na Sessão (teste local)
+                      </span>
+                      <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-slate-700 bg-slate-950 p-1">
+                        <button
+                          type="button"
+                          onClick={() => setJoinRole("player")}
+                          className={cn(
+                            "cursor-pointer rounded-md py-1 text-xs font-semibold transition-colors",
+                            joinRole === "player"
+                              ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40"
+                              : "text-slate-400 hover:text-slate-200",
+                          )}
+                        >
+                          Jogador
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setJoinRole("gm")}
+                          className={cn(
+                            "cursor-pointer rounded-md py-1 text-xs font-semibold transition-colors",
+                            joinRole === "gm"
+                              ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
+                              : "text-slate-400 hover:text-slate-200",
+                          )}
+                        >
+                          Mestre
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
 
                 {joinError && (
@@ -460,7 +596,8 @@ export function CampaignLobby() {
 
             <button
               type="submit"
-              className="mt-6 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-sm font-bold text-emerald-200 transition-colors hover:bg-emerald-500/25"
+              disabled={busy || (needsCaptcha && !captchaToken)}
+              className="mt-6 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-emerald-500/40 disabled:cursor-not-allowed disabled:opacity-60 bg-emerald-500/15 px-4 py-2.5 text-sm font-bold text-emerald-200 transition-colors hover:bg-emerald-500/25"
             >
               <Shield className="h-4 w-4" aria-hidden="true" />
               Entrar na Mesa
@@ -500,24 +637,39 @@ export function CampaignLobby() {
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => enterCampaignRoom(camp.id, "Mestre", "gm")}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-300 transition-colors hover:bg-amber-500/20"
-                  >
-                    <Crown className="h-3 w-3" aria-hidden="true" />
-                    Mestre
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      enterCampaignRoom(camp.id, "Aventureiro", "player")
-                    }
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/20"
-                  >
-                    <Shield className="h-3 w-3" aria-hidden="true" />
-                    Jogador
-                  </button>
+                  {runtimeMode === "supabase" ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        router.push(`/campaign/${encodeURIComponent(camp.id)}`)
+                      }
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-amber-500"
+                    >
+                      <DoorOpen className="h-3 w-3" aria-hidden="true" />
+                      Entrar
+                    </button>
+                  ) : (
+                    <>
+                    <button
+                      type="button"
+                      onClick={() => enterCampaignRoom(camp.id, "Mestre", "gm")}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-300 transition-colors hover:bg-amber-500/20"
+                    >
+                      <Crown className="h-3 w-3" aria-hidden="true" />
+                      Mestre
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        enterCampaignRoom(camp.id, "Aventureiro", "player")
+                      }
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/20"
+                    >
+                      <Shield className="h-3 w-3" aria-hidden="true" />
+                      Jogador
+                    </button>
+                    </>
+                  )}
                 </div>
               </div>
             ))}

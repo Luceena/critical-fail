@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import {
+  GM_ONLY_DENIED_MESSAGE,
   rerollDie,
   rollCriticalDamage,
   rollDice,
@@ -17,15 +18,23 @@ import {
   type RoomTransportConnection,
 } from "@/lib/realtime";
 import {
+  ensureAnonymousSession,
+  fetchCampaignMembersRemote,
+  fetchGmEncounterRemote,
+  fetchSceneRemote,
+  getMyMembershipRemote,
   getRuntimeMode,
   hydrateCampaignFromSupabase,
   insertRollLogToSupabase,
+  setMemberRoleRemote,
+  updateMyMemberProfileRemote,
   updateRollLogInSupabase,
-  upsertCampaignToSupabase,
+  type RemoteMembership,
 } from "@/lib/supabase";
 import type {
   CampaignCharacter,
   CampaignHandout,
+  CampaignMemberSummary,
   CampaignSummary,
   CombatEncounterState,
   EphemeralRulerState,
@@ -181,15 +190,48 @@ export function broadcastHandoutShareToRoom(
   activeTransport?.broadcastHandoutShare(handout);
 }
 
+/**
+ * Situação do vínculo do usuário com a campanha.
+ * - `local`: modo demo (papel escolhido na aba, sem verificação).
+ * - `pending`: resolvendo sessão anônima e `campaign_members` no Supabase.
+ * - `member`: papel confirmado pelo servidor.
+ * - `not_member` / `error`: não pode entrar nesta mesa.
+ */
+export type MembershipStatus =
+  | "local"
+  | "pending"
+  | "member"
+  | "not_member"
+  | "error";
+
+export interface RoomNotice {
+  id: string;
+  text: string;
+  createdAt: number;
+}
+
+const MAX_NOTICES = 3;
+
 export interface RoomState {
   campaign: CampaignSummary | null;
   self: RoomParticipant | null;
   participants: RoomParticipant[];
+  /** Membros registrados em `campaign_members` (vazio no modo demo). */
+  members: CampaignMemberSummary[];
+  membershipStatus: MembershipStatus;
+  membershipError: string | null;
+  notices: RoomNotice[];
   logs: RoomLogEntry[];
   connectionState: "connecting" | "connected" | "disconnected";
   runtimeMode: RuntimeMode;
   joinRoom: (campaignId: string) => () => void;
-  setSelfRole: (role: MemberRole) => void;
+  /** Só no modo demo local: troca o papel desta aba. No Supabase não faz nada. */
+  setDemoRole: (role: MemberRole) => void;
+  /** Mestre promove/rebaixa um membro (RPC `set_member_role`). */
+  setMemberRole: (memberId: string, role: MemberRole) => Promise<boolean>;
+  refreshMembers: () => Promise<void>;
+  pushNotice: (text: string) => void;
+  dismissNotice: (noticeId: string) => void;
   setSelfDisplayName: (displayName: string) => void;
   sendChatMessage: (
     text: string,
@@ -210,10 +252,26 @@ export interface RoomState {
   ) => void;
 }
 
+function participantFromMember(
+  member: CampaignMemberSummary,
+): RoomParticipant {
+  return {
+    memberId: member.id,
+    displayName: member.displayName,
+    role: member.role,
+    color: member.color,
+    lastSeenAt: Date.now(),
+  };
+}
+
 export const useRoomStore = create<RoomState>((set, get) => ({
   campaign: null,
   self: null,
   participants: [],
+  members: [],
+  membershipStatus: "local",
+  membershipError: null,
+  notices: [],
   logs: [],
   connectionState: "disconnected",
   runtimeMode: getRuntimeMode(),
@@ -223,21 +281,26 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     activeTransport = null;
 
     const runtimeMode = getRuntimeMode();
-    const campaign = ensureCampaignSummary(campaignId);
-    const self = getOrCreateTabParticipant(campaignId);
-    const initialLogs = loadCampaignLogs(campaignId);
+    let disposed = false;
 
-    set({
-      campaign,
-      self,
-      participants: [self],
-      logs: initialLogs,
-      connectionState: "connecting",
-      runtimeMode,
-    });
-
-    const applySnapshotToStores = (snapshot: RoomStateSnapshot) => {
+    const applySnapshotToStores = (
+      snapshot: RoomStateSnapshot,
+      source: "server" | "peer",
+    ) => {
       if (snapshot.campaign.id !== campaignId) {
+        return;
+      }
+      // No Supabase, o Mestre só confia no banco: de pares aceita apenas o handout em exibição.
+      if (
+        source === "peer" &&
+        get().runtimeMode === "supabase" &&
+        get().self?.role === "gm"
+      ) {
+        if (snapshot.activeSharedHandout !== undefined) {
+          combatSyncHooks?.onRemoteHandoutShare(
+            snapshot.activeSharedHandout ?? null,
+          );
+        }
         return;
       }
       saveCampaignSummary(snapshot.campaign);
@@ -280,153 +343,288 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       );
     };
 
-    let disposed = false;
-
-    if (runtimeMode === "supabase") {
-      void hydrateCampaignFromSupabase(campaignId).then((remoteSnapshot) => {
-        if (!disposed && remoteSnapshot) {
-          applySnapshotToStores(remoteSnapshot);
+    // Mestre no Supabase: relê do banco o encontro completo e a cena ativa
+    // (escritas de jogadores via RPC não carregam os segredos no broadcast).
+    const refreshGmStateFromServer = () => {
+      const state = get();
+      if (state.runtimeMode !== "supabase" || state.self?.role !== "gm") {
+        return;
+      }
+      void fetchGmEncounterRemote(campaignId).then((encounter) => {
+        if (!disposed && encounter) {
+          combatSyncHooks?.onRemoteCombatUpdate(encounter);
         }
       });
-    }
-
-    const transport = connectRoomTransport(campaignId, self, {
-      onParticipantsChange: (participants) => {
-        set({ participants });
-      },
-      onLogAppend: (entry) => {
-        set((state) => {
-          if (state.logs.some((existing) => existing.id === entry.id)) {
-            return state;
+      const activeSceneId = sceneSyncHooks?.getScenesSnapshot?.().activeSceneId;
+      if (activeSceneId) {
+        void fetchSceneRemote(activeSceneId, "gm").then((scene) => {
+          if (!disposed && scene) {
+            sceneSyncHooks?.onRemoteSceneUpdate(scene);
           }
-          const updated = [...state.logs, entry];
-          saveCampaignLogs(campaignId, updated);
-          return { logs: updated };
         });
-      },
-      onLogUpdate: (entry) => {
-        set((state) => {
-          const updated = state.logs.map((item) =>
-            item.id === entry.id ? entry : item,
+      }
+    };
+
+    const startTransport = (
+      self: RoomParticipant,
+    ): RoomTransportConnection => {
+      const transport = connectRoomTransport(campaignId, self, {
+        onParticipantsChange: (participants) => {
+          set({ participants });
+        },
+        onLogAppend: (entry) => {
+          set((state) => {
+            if (state.logs.some((existing) => existing.id === entry.id)) {
+              return state;
+            }
+            const updated = [...state.logs, entry];
+            saveCampaignLogs(campaignId, updated);
+            return { logs: updated };
+          });
+        },
+        onLogUpdate: (entry) => {
+          set((state) => {
+            const updated = state.logs.map((item) =>
+              item.id === entry.id ? entry : item,
+            );
+            saveCampaignLogs(campaignId, updated);
+            return { logs: updated };
+          });
+        },
+        onCampaignUpdate: (updatedCampaign) => {
+          saveCampaignSummary(updatedCampaign);
+          set({ campaign: updatedCampaign });
+        },
+        onMembersChanged: () => {
+          if (get().runtimeMode === "supabase") {
+            void resolveSupabaseMembership(true);
+          }
+        },
+        onCharacterUpsert: (character) => {
+          characterSyncHooks?.onRemoteCharacterUpsert(character);
+        },
+        onCharacterDelete: (characterId) => {
+          characterSyncHooks?.onRemoteCharacterDelete(characterId);
+        },
+        onTokenDrag: (sceneId, tokenId, position) => {
+          sceneSyncHooks?.onRemoteTokenDrag(sceneId, tokenId, position);
+        },
+        onRulerMove: (senderId, sceneId, ruler) => {
+          sceneSyncHooks?.onRemoteRulerMove(senderId, sceneId, ruler);
+        },
+        onMapPing: (sceneId, ping) => {
+          sceneSyncHooks?.onRemoteMapPing(sceneId, ping);
+        },
+        onSceneUpdate: (scene) => {
+          sceneSyncHooks?.onRemoteSceneUpdate(scene);
+        },
+        onSceneActivate: (sceneId) => {
+          sceneSyncHooks?.onRemoteSceneActivate(sceneId);
+        },
+        onSceneDelete: (sceneId) => {
+          sceneSyncHooks?.onRemoteSceneDelete(sceneId);
+        },
+        onCombatUpdate: (encounter) => {
+          if (
+            get().runtimeMode === "supabase" &&
+            get().self?.role === "gm"
+          ) {
+            refreshGmStateFromServer();
+            return;
+          }
+          combatSyncHooks?.onRemoteCombatUpdate(encounter);
+        },
+        onHandoutShare: (handout) => {
+          combatSyncHooks?.onRemoteHandoutShare(handout);
+        },
+        onSyncRequested: (requesterId) => {
+          const state = get();
+          if (!state.campaign || !state.self || requesterId === state.self.memberId) {
+            return;
+          }
+          // No Supabase, só um Mestre (papel confirmado pelo servidor) responde;
+          // sem Mestre online, cada um já hidratou do banco.
+          if (state.runtimeMode === "supabase" && state.self.role !== "gm") {
+            return;
+          }
+          // Prioriza o Mestre para responder ao handshake; se não houver Mestre online, o 1º par responde
+          const otherPeers = state.participants.filter(
+            (p) => p.memberId !== requesterId,
           );
-          saveCampaignLogs(campaignId, updated);
-          return { logs: updated };
-        });
-      },
-      onCampaignUpdate: (updatedCampaign) => {
-        saveCampaignSummary(updatedCampaign);
-        set({ campaign: updatedCampaign });
-      },
-      onCharacterUpsert: (character) => {
-        characterSyncHooks?.onRemoteCharacterUpsert(character);
-      },
-      onCharacterDelete: (characterId) => {
-        characterSyncHooks?.onRemoteCharacterDelete(characterId);
-      },
-      onTokenDrag: (sceneId, tokenId, position) => {
-        sceneSyncHooks?.onRemoteTokenDrag(sceneId, tokenId, position);
-      },
-      onRulerMove: (senderId, sceneId, ruler) => {
-        sceneSyncHooks?.onRemoteRulerMove(senderId, sceneId, ruler);
-      },
-      onMapPing: (sceneId, ping) => {
-        sceneSyncHooks?.onRemoteMapPing(sceneId, ping);
-      },
-      onSceneUpdate: (scene) => {
-        sceneSyncHooks?.onRemoteSceneUpdate(scene);
-      },
-      onSceneActivate: (sceneId) => {
-        sceneSyncHooks?.onRemoteSceneActivate(sceneId);
-      },
-      onSceneDelete: (sceneId) => {
-        sceneSyncHooks?.onRemoteSceneDelete(sceneId);
-      },
-      onCombatUpdate: (encounter) => {
-        combatSyncHooks?.onRemoteCombatUpdate(encounter);
-      },
-      onHandoutShare: (handout) => {
-        combatSyncHooks?.onRemoteHandoutShare(handout);
-      },
-      onSyncRequested: (requesterId) => {
-        const state = get();
-        if (!state.campaign || !state.self || requesterId === state.self.memberId) {
-          return;
-        }
-        // Prioriza o Mestre para responder ao handshake; se não houver Mestre online, o 1º par responde
-        const otherPeers = state.participants.filter(
-          (p) => p.memberId !== requesterId,
-        );
-        const gmOnline = otherPeers.find((p) => p.role === "gm");
-        const shouldRespond = gmOnline
-          ? gmOnline.memberId === state.self.memberId
-          : (otherPeers[0]?.memberId ?? state.self.memberId) ===
-            state.self.memberId;
+          const gmOnline = otherPeers.find((p) => p.role === "gm");
+          const shouldRespond = gmOnline
+            ? gmOnline.memberId === state.self.memberId
+            : (otherPeers[0]?.memberId ?? state.self.memberId) ===
+              state.self.memberId;
 
-        if (!shouldRespond) {
-          return;
-        }
+          if (!shouldRespond) {
+            return;
+          }
 
-        const chars = characterSyncHooks?.getCharactersSnapshot?.() ?? [];
-        const sceneSnap = sceneSyncHooks?.getScenesSnapshot?.() ?? {
-          scenes: [],
-          activeSceneId: null,
-        };
-        const combatSnap = combatSyncHooks?.getCombatSnapshot?.() ?? {
-          encounter: {
-            active: false,
-            sceneId: null,
-            round: 1,
-            activeTurnIndex: 0,
-            combatants: [],
-          },
-          activeSharedHandout: null,
-        };
-
-        transport.broadcastStateSnapshot(
-          {
-            campaign: {
-              ...state.campaign,
-              activeSceneId: sceneSnap.activeSceneId,
+          const chars = characterSyncHooks?.getCharactersSnapshot?.() ?? [];
+          const sceneSnap = sceneSyncHooks?.getScenesSnapshot?.() ?? {
+            scenes: [],
+            activeSceneId: null,
+          };
+          const combatSnap = combatSyncHooks?.getCombatSnapshot?.() ?? {
+            encounter: {
+              active: false,
+              sceneId: null,
+              round: 1,
+              activeTurnIndex: 0,
+              combatants: [],
             },
-            characters: chars,
-            scenes: sceneSnap.scenes,
-            activeSceneId: sceneSnap.activeSceneId,
-            encounter: combatSnap.encounter,
-            logs: state.logs,
-            activeSharedHandout: combatSnap.activeSharedHandout,
-          },
-          requesterId,
-        );
-      },
-      onStateSnapshot: (snapshot, targetRequesterId) => {
-        const currentSelfId = get().self?.memberId;
-        if (
-          targetRequesterId &&
-          currentSelfId &&
-          targetRequesterId !== currentSelfId
-        ) {
-          return;
-        }
-        applySnapshotToStores(snapshot);
-      },
-      onConnectionStateChange: (connectionState) => {
-        set({ connectionState });
-      },
-    });
+            activeSharedHandout: null,
+          };
 
-    activeTransport = transport;
+          transport.broadcastStateSnapshot(
+            {
+              campaign: {
+                ...state.campaign,
+                activeSceneId: sceneSnap.activeSceneId,
+              },
+              characters: chars,
+              scenes: sceneSnap.scenes,
+              activeSceneId: sceneSnap.activeSceneId,
+              encounter: combatSnap.encounter,
+              logs: state.logs,
+              activeSharedHandout: combatSnap.activeSharedHandout,
+            },
+            requesterId,
+          );
+        },
+        onStateSnapshot: (snapshot, targetRequesterId) => {
+          const currentSelfId = get().self?.memberId;
+          if (
+            targetRequesterId &&
+            currentSelfId &&
+            targetRequesterId !== currentSelfId
+          ) {
+            return;
+          }
+          applySnapshotToStores(snapshot, "peer");
+        },
+        onConnectionStateChange: (connectionState) => {
+          set({ connectionState });
+        },
+      });
+      return transport;
+    };
+
+    const applyMembership = (membership: RemoteMembership) => {
+      const self = participantFromMember(membership.member);
+      saveCampaignSummary(membership.campaign);
+      set((state) => ({
+        campaign: membership.campaign,
+        self,
+        participants: state.participants.some(
+          (p) => p.memberId === self.memberId,
+        )
+          ? state.participants.map((p) =>
+              p.memberId === self.memberId ? self : p,
+            )
+          : [self, ...state.participants],
+        membershipStatus: "member",
+        membershipError: null,
+      }));
+      activeTransport?.updateSelfPresence(self);
+      return self;
+    };
+
+    // Resolve sessão anônima + vínculo em campaign_members (fonte do papel).
+    const resolveSupabaseMembership = async (refreshOnly: boolean) => {
+      const session = await ensureAnonymousSession();
+      if (disposed) {
+        return;
+      }
+      if (!session.ok) {
+        set({
+          membershipStatus: "not_member",
+          membershipError: session.needsCaptcha
+            ? "Entre pela tela inicial para confirmar sua identidade."
+            : session.error,
+        });
+        return;
+      }
+      const result = await getMyMembershipRemote(campaignId);
+      if (disposed) {
+        return;
+      }
+      if (!result.ok) {
+        set({ membershipStatus: "error", membershipError: result.error });
+        return;
+      }
+      if (!result.data) {
+        set({
+          self: null,
+          membershipStatus: "not_member",
+          membershipError:
+            "Você não faz parte desta mesa. Peça o código de convite ao Mestre.",
+        });
+        return;
+      }
+      const previousRole = get().self?.role ?? null;
+      const self = applyMembership(result.data);
+      void get().refreshMembers();
+
+      if (!refreshOnly || previousRole !== self.role) {
+        const snapshot = await hydrateCampaignFromSupabase(
+          campaignId,
+          self.role,
+        );
+        if (!disposed && snapshot) {
+          applySnapshotToStores(snapshot, "server");
+        }
+      }
+      if (!refreshOnly && !disposed && !activeTransport) {
+        activeTransport = startTransport(self);
+      }
+    };
+
+    if (runtimeMode === "supabase") {
+      set({
+        campaign: null,
+        self: null,
+        participants: [],
+        members: [],
+        membershipStatus: "pending",
+        membershipError: null,
+        logs: [],
+        connectionState: "connecting",
+        runtimeMode,
+      });
+      void resolveSupabaseMembership(false);
+    } else {
+      const campaign = ensureCampaignSummary(campaignId);
+      const self = getOrCreateTabParticipant(campaignId);
+      set({
+        campaign,
+        self,
+        participants: [self],
+        members: [],
+        membershipStatus: "local",
+        membershipError: null,
+        logs: loadCampaignLogs(campaignId),
+        connectionState: "connecting",
+        runtimeMode,
+      });
+      activeTransport = startTransport(self);
+    }
 
     return () => {
       disposed = true;
-      if (activeTransport === transport) {
-        transport.disconnect();
+      if (activeTransport) {
+        activeTransport.disconnect();
         activeTransport = null;
       }
     };
   },
 
-  setSelfRole: (role: MemberRole) => {
-    const { campaign, self } = get();
+  setDemoRole: (role: MemberRole) => {
+    const { campaign, self, runtimeMode } = get();
+    if (runtimeMode !== "local-demo") {
+      return;
+    }
     if (!campaign || !self || self.role === role) {
       return;
     }
@@ -454,9 +652,65 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     activeTransport?.updateSelfPresence(updatedSelf);
   },
 
+  setMemberRole: async (memberId: string, role: MemberRole) => {
+    const { self, runtimeMode } = get();
+    if (runtimeMode !== "supabase") {
+      return false;
+    }
+    if (!self || self.role !== "gm") {
+      get().pushNotice(GM_ONLY_DENIED_MESSAGE);
+      return false;
+    }
+    const result = await setMemberRoleRemote(memberId, role);
+    if (!result.ok) {
+      get().pushNotice(result.error);
+      return false;
+    }
+    await get().refreshMembers();
+    activeTransport?.broadcastMembersChanged();
+    if (memberId === self.memberId && role !== self.role) {
+      // O próprio Mestre se rebaixou: recarrega vínculo e estado como jogador.
+      activeTransport?.disconnect();
+      activeTransport = null;
+      const campaignId = get().campaign?.id;
+      if (campaignId) {
+        get().joinRoom(campaignId);
+      }
+    }
+    return true;
+  },
+
+  refreshMembers: async () => {
+    const { campaign, runtimeMode } = get();
+    if (!campaign || runtimeMode !== "supabase") {
+      return;
+    }
+    const result = await fetchCampaignMembersRemote(campaign.id);
+    if (result.ok) {
+      set({ members: result.data });
+    }
+  },
+
+  pushNotice: (text: string) => {
+    const notice: RoomNotice = {
+      id: crypto.randomUUID(),
+      text,
+      createdAt: Date.now(),
+    };
+    set((state) => ({
+      notices: [...state.notices, notice].slice(-MAX_NOTICES),
+    }));
+  },
+
+  dismissNotice: (noticeId: string) => {
+    set((state) => ({
+      notices: state.notices.filter((n) => n.id !== noticeId),
+    }));
+  },
+
   setSelfDisplayName: (displayName: string) => {
     const clean = displayName.trim();
-    const { campaign, self } = get();
+    const { campaign, self, runtimeMode } = get();
     if (!campaign || !self || clean.length === 0) {
       return;
     }
@@ -467,7 +721,13 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       lastSeenAt: Date.now(),
     };
 
-    saveTabParticipant(campaign.id, updatedSelf);
+    if (runtimeMode === "supabase") {
+      void updateMyMemberProfileRemote(self.memberId, {
+        displayName: updatedSelf.displayName,
+      }).then(() => get().refreshMembers());
+    } else {
+      saveTabParticipant(campaign.id, updatedSelf);
+    }
     set({ self: updatedSelf });
     activeTransport?.updateSelfPresence(updatedSelf);
   },
@@ -505,7 +765,6 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     const nextLogs = [...logs, entry];
     saveCampaignLogs(campaign.id, nextLogs);
     set({ logs: nextLogs });
-    void upsertCampaignToSupabase(campaign);
     void insertRollLogToSupabase(entry);
     activeTransport?.broadcastLogAppend(entry);
   },
@@ -594,6 +853,11 @@ export const useRoomStore = create<RoomState>((set, get) => ({
 
     const target = logs.find((item) => item.id === entryId);
     if (!target || !target.payload.rollResult) {
+      return;
+    }
+    // Heroic Inspiration: só o autor da rolagem (ou o Mestre) pode rerrolar.
+    if (self.role !== "gm" && target.authorId !== self.memberId) {
+      get().pushNotice("Só quem fez a rolagem pode usar Heroic Inspiration nela.");
       return;
     }
 

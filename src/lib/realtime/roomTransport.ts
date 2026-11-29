@@ -68,6 +68,8 @@ export type RoomWireEvent =
   | { type: "presence:ack"; senderId: string; participant: RoomParticipant }
   | { type: "presence:update"; senderId: string; participant: RoomParticipant }
   | { type: "presence:leave"; senderId: string; memberId: string }
+  // Aviso de que papéis/membros mudaram: quem recebe relê do servidor (não confia no payload)
+  | { type: "members:changed"; senderId: string }
   | { type: "log:append"; senderId: string; entry: RoomLogEntry }
   | { type: "log:update"; senderId: string; entry: RoomLogEntry }
   | { type: "campaign:update"; senderId: string; campaign: CampaignSummary }
@@ -130,6 +132,7 @@ export interface RoomTransportHandlers {
   onLogAppend: (entry: RoomLogEntry) => void;
   onLogUpdate: (entry: RoomLogEntry) => void;
   onCampaignUpdate: (campaign: CampaignSummary) => void;
+  onMembersChanged?: () => void;
   onCharacterUpsert?: (character: CampaignCharacter) => void;
   onCharacterDelete?: (characterId: string) => void;
   onTokenDrag?: (
@@ -164,6 +167,7 @@ export interface RoomTransportConnection {
   broadcastLogAppend: (entry: RoomLogEntry) => void;
   broadcastLogUpdate: (entry: RoomLogEntry) => void;
   broadcastCampaignUpdate: (campaign: CampaignSummary) => void;
+  broadcastMembersChanged: () => void;
   broadcastCharacterUpsert: (character: CampaignCharacter) => void;
   broadcastCharacterDelete: (characterId: string) => void;
   broadcastTokenDragThrottled: (
@@ -218,6 +222,9 @@ function dispatchIncomingEvent(
       break;
     case "campaign:update":
       handlers.onCampaignUpdate(event.campaign);
+      break;
+    case "members:changed":
+      handlers.onMembersChanged?.();
       break;
     case "character:upsert":
       handlers.onCharacterUpsert?.(event.character);
@@ -327,6 +334,9 @@ function buildSharedSenders(
     },
     broadcastCampaignUpdate(campaign: CampaignSummary) {
       rawSend({ type: "campaign:update", senderId: getSenderId(), campaign });
+    },
+    broadcastMembersChanged() {
+      rawSend({ type: "members:changed", senderId: getSenderId() });
     },
     broadcastCharacterUpsert(character: CampaignCharacter) {
       rawSend({ type: "character:upsert", senderId: getSenderId(), character });

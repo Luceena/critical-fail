@@ -51,7 +51,7 @@ function token(id: string, extra: Partial<SceneToken> = {}): SceneToken {
     hpTemp: 0,
     exhaustion: 0,
     heroicInspiration: false,
-    disposition: "enemy",
+    disposition: "hostile",
     color: "#ef4444",
     ...extra,
   };
@@ -273,7 +273,7 @@ describe("quem recebe cada mensagem", () => {
       templates: [
         {
           id: "tpl-oculto",
-          kind: "sphere",
+          kind: "Sphere",
           color: "#ef4444",
           originFeet: { xFeet: 10, yFeet: 10 },
           sizeFeet: 10,

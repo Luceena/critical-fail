@@ -1,5 +1,6 @@
 export { compressImageToWebP, type WebPCompressionOptions } from "./webp";
 export {
+  clearLocalMediaCache,
   loadWebPBlobFromIndexedDb,
   resolveMediaAssetUrl,
   saveWebPBlobToIndexedDb,

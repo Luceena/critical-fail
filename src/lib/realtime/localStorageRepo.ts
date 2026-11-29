@@ -39,6 +39,39 @@ const TAB_PARTICIPANT_PREFIX = "tabletop-vtt:tab-member:";
 const TAB_ACTIVE_CHARACTER_PREFIX = "tabletop-vtt:tab-active-char:";
 const MAX_STORED_LOGS = 150;
 
+/**
+ * Prefixo de TODO o cache de campanha (localStorage e sessionStorage). As
+ * preferências neutras ficam em `tabletop-vtt-preferences` (sem `:`) e não
+ * entram na limpeza.
+ */
+export const CAMPAIGN_CACHE_PREFIX = "tabletop-vtt:";
+
+/**
+ * Apaga o cache de campanha deste navegador (campanhas, cenas, fichas, logs,
+ * encontro, bestiário, notas, handouts, presença e participante da aba).
+ * Usado ao sair da conta, para que a próxima pessoa no mesmo computador não
+ * veja nada da mesa anterior. Preserva as preferências (unidade ft/m).
+ */
+export function clearLocalCampaignCache(storages?: readonly Storage[]): void {
+  const targets =
+    storages ??
+    (typeof window === "undefined"
+      ? []
+      : [window.localStorage, window.sessionStorage]);
+  for (const storage of targets) {
+    const doomed: string[] = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (key?.startsWith(CAMPAIGN_CACHE_PREFIX)) {
+        doomed.push(key);
+      }
+    }
+    for (const key of doomed) {
+      storage.removeItem(key);
+    }
+  }
+}
+
 export const PARTICIPANT_PALETTE: readonly string[] = [
   "#f59e0b",
   "#10b981",

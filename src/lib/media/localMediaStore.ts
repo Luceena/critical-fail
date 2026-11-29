@@ -157,3 +157,25 @@ export async function resolveMediaAssetUrl(
     return null;
   }
 }
+
+/**
+ * Apaga as imagens guardadas neste navegador (IndexedDB) e as URLs em cache.
+ * Usado ao sair da conta junto com `clearLocalCampaignCache`.
+ */
+export async function clearLocalMediaCache(): Promise<void> {
+  for (const url of objectUrlCache.values()) {
+    if (typeof URL !== "undefined" && url.startsWith("blob:")) {
+      URL.revokeObjectURL(url);
+    }
+  }
+  objectUrlCache.clear();
+  if (typeof indexedDB === "undefined") {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const request = indexedDB.deleteDatabase(IDB_NAME);
+    request.onsuccess = () => resolve();
+    request.onerror = () => resolve();
+    request.onblocked = () => resolve();
+  });
+}

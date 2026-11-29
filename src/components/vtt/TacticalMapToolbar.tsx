@@ -31,11 +31,11 @@ import { formatDistance, type AreaShapeKind } from "@/engine";
 import { uploadCompressedWebPAsset } from "@/lib/media";
 import { cn } from "@/lib/utils";
 import {
-  useCharacterStore,
   useCombatStore,
   usePreferencesStore,
   useRoomStore,
   useSceneStore,
+  useVisibleCharacters,
   type MapTool,
 } from "@/store";
 import type { SceneBackdropTheme, TokenDisposition } from "@/types";
@@ -116,7 +116,8 @@ export function TacticalMapToolbar({
   const self = useRoomStore((state) => state.self);
   const isGm = self?.role === "gm";
 
-  const characters = useCharacterStore((state) => state.characters);
+  // Jogador no Supabase só coloca na cena as próprias fichas.
+  const { characters } = useVisibleCharacters();
 
   const encounter = useCombatStore((state) => state.encounter);
   const isTurnOrderOpen = useCombatStore((state) => state.isTurnOrderOpen);

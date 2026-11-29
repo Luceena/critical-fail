@@ -1,4 +1,4 @@
-import type { MemberRole } from "@/types";
+import type { MemberRole, RuntimeMode } from "@/types";
 
 /**
  * Checagens de papel (Mestre × Jogador) usadas pelas stores antes de qualquer
@@ -44,7 +44,9 @@ export type PermissionAction =
     }
   /** Notas secretas, bestiário, handouts e rolagens de monstro. */
   | { kind: "edit_gm_private" }
-  | { kind: "change_member_role" };
+  | { kind: "change_member_role" }
+  /** Entregar/retomar uma ficha (definir o dono). */
+  | { kind: "assign_character_owner" };
 
 export type PermissionActionKind = PermissionAction["kind"];
 
@@ -118,6 +120,7 @@ export function checkPermission(
     case "manage_encounter":
     case "edit_gm_private":
     case "change_member_role":
+    case "assign_character_owner":
     case "remove_token":
     case "edit_token_conditions":
       return DENY_GM;
@@ -175,4 +178,27 @@ export function collectOwnedCharacterIds(
     }
   }
   return owned;
+}
+
+export interface CharacterViewer {
+  role: MemberRole;
+  selfMemberId: string;
+  runtimeMode: RuntimeMode;
+}
+
+/**
+ * Fichas que aparecem na barra do personagem e nos seletores.
+ * - Mestre e modo demo local: todas.
+ * - Jogador no Supabase: só as que têm o próprio `memberId` como dono.
+ */
+export function filterCharactersForViewer<
+  T extends { ownerMemberId: string | null },
+>(characters: readonly T[], viewer: CharacterViewer | null): T[] {
+  if (!viewer) {
+    return [];
+  }
+  if (viewer.runtimeMode === "local-demo" || viewer.role === "gm") {
+    return [...characters];
+  }
+  return characters.filter((c) => c.ownerMemberId === viewer.selfMemberId);
 }

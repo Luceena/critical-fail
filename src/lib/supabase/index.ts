@@ -29,6 +29,7 @@ export {
   playerSceneOpRemote,
   saveGmEncounterRemote,
   saveGmSceneRemote,
+  setCharacterOwnerRemote,
   setMemberRoleRemote,
   setTokenHiddenRemote,
   updateCampaignActiveSceneInSupabase,

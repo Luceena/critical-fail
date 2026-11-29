@@ -34,8 +34,10 @@ import {
   usePreferencesStore,
   useRoomStore,
   useSceneStore,
+  useVisibleCharacters,
 } from "@/store";
 import type { ActionEconomyState } from "@/types";
+import { NoCharacterState } from "@/components/sheet/NoCharacterState";
 
 const signed = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
 
@@ -124,10 +126,12 @@ export function PlayerActionBar() {
   const self = useRoomStore((state) => state.self);
   const isGm = self?.role === "gm";
 
-  const characters = useCharacterStore((state) => state.characters);
-  const activeCharacterId = useCharacterStore(
-    (state) => state.activeCharacterId,
-  );
+  // Jogador no Supabase: só as próprias fichas. Mestre e modo demo: todas.
+  const {
+    characters,
+    activeCharacter,
+    isRestricted: onlyOwnCharacters,
+  } = useVisibleCharacters();
   const setActiveCharacter = useCharacterStore(
     (state) => state.setActiveCharacter,
   );
@@ -158,8 +162,7 @@ export function PlayerActionBar() {
 
   const [hoveredSlotId, setHoveredSlotId] = useState<string | null>(null);
 
-  const activeChar =
-    characters.find((c) => c.id === activeCharacterId) ?? characters[0];
+  const activeChar = activeCharacter ?? undefined;
 
   const slots: HotbarSlot[] = [];
   if (activeChar) {
@@ -339,7 +342,7 @@ export function PlayerActionBar() {
   });
 
   if (!activeChar) {
-    return null;
+    return onlyOwnCharacters ? <NoCharacterState /> : null;
   }
 
   const { sheet } = activeChar;

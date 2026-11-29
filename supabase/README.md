@@ -9,6 +9,7 @@ Os arquivos em `migrations/` rodam **em ordem**:
 | `20261129000000_init.sql` | Tabelas iniciais e bucket `vtt-media` (antigo `supabase/init.sql`). |
 | `20261129000100_papeis_servidor.sql` | Identidade anônima, papéis em `campaign_members`, RPCs e RLS por papel. **Apaga os dados existentes** (ver abaixo). |
 | `20261129000200_revisao_pr3.sql` | Revisão do PR #3: templates presos a tokens ocultos na camada do Mestre, jogador lê só a cena ativa, reroll de Heroic Inspiration no servidor (uma vez por rolagem para jogadores, consumindo a Inspiration do personagem), id de template gerado no servidor, upload no Storage só com sessão e sem sobrescrita (bucket sem policy de update). Não apaga dados. |
+| `20261129000300_dono_das_fichas.sql` | RPC `set_character_owner`: o Mestre entrega/retoma fichas; os tokens da ficha acompanham o dono. Não apaga dados. |
 
 **Projeto na nuvem (SQL Editor):** cole e rode cada arquivo, na ordem acima.
 **Supabase CLI:** `npx supabase db push` (projeto linkado) ou `npx supabase db reset` (local).

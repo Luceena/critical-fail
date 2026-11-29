@@ -30,6 +30,19 @@ describe("Modo demo local · seletor de papel e checagens", () => {
     expect(useRoomStore.getState().self?.role).toBe("player");
   });
 
+  it("entregar ficha não existe no modo demo (fichas sem dono já são de todos)", async () => {
+    useRoomStore.getState().setDemoRole("gm");
+    const first = useCharacterStore.getState().characters[0]!;
+    const ok = await useCharacterStore
+      .getState()
+      .setCharacterOwner(first.id, "qualquer");
+    expect(ok).toBe(false);
+    expect(
+      useCharacterStore.getState().characters.find((c) => c.id === first.id)
+        ?.ownerMemberId,
+    ).toBe(first.ownerMemberId);
+  });
+
   it("como Jogador: não oculta token, não mexe na névoa nem cria cena", () => {
     useRoomStore.getState().setDemoRole("gm");
     const arena = useSceneStore.getState().createScene("Arena")!;

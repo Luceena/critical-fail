@@ -25,7 +25,7 @@ import {
   InitiativeTracker,
   PlayerActionBar,
 } from "@/components/combat";
-import { CharacterSheetDrawer } from "@/components/sheet";
+import { CharacterOwnerSelect, CharacterSheetDrawer } from "@/components/sheet";
 import { TacticalMapStage } from "@/components/vtt/TacticalMapStage";
 import { TargetCard } from "@/components/vtt/TargetCard";
 import { UnitToggle } from "@/components/vtt/UnitToggle";
@@ -584,6 +584,33 @@ function RoomMembersPanel() {
           Só o Mestre pode promover alguém a Mestre.
         </p>
       )}
+      {isGm && <CharacterOwnersList />}
+    </div>
+  );
+}
+
+/** Mestre: entrega cada ficha a um membro da mesa (ou deixa sem dono). */
+function CharacterOwnersList() {
+  const characters = useCharacterStore((state) => state.characters);
+  if (characters.length === 0) {
+    return null;
+  }
+  return (
+    <div className="space-y-1.5 border-t border-slate-800 pt-2">
+      <span className="label-caps block">Fichas da mesa</span>
+      <ul aria-label="Dono de cada ficha" className="max-h-48 space-y-1 overflow-y-auto">
+        {characters.map((character) => (
+          <li
+            key={character.id}
+            className="flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950 px-2 py-1.5 text-xs"
+          >
+            <span className="min-w-0 truncate text-slate-200">
+              {character.sheet.name}
+            </span>
+            <CharacterOwnerSelect characterId={character.id} />
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

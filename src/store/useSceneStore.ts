@@ -180,6 +180,11 @@ export interface SceneStoreState {
   ) => void;
   toggleTokenHidden: (tokenId: string) => void;
   removeToken: (tokenId: string) => void;
+  /** Reflete localmente a troca de dono de uma ficha nos tokens dela (o servidor já gravou). */
+  syncCharacterOwnerOnTokens: (
+    characterId: string,
+    ownerMemberId: string | null,
+  ) => void;
 
   // Régua, Ping e Templates 5.5e
   emitLocalRulerMove: (ruler: EphemeralRulerState | null) => void;
@@ -950,6 +955,34 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
         ),
       },
     }), { trusted: true });
+  },
+
+  syncCharacterOwnerOnTokens: (characterId, ownerMemberId) => {
+    const { campaignId, scenes, activeSceneId } = get();
+    if (!campaignId) {
+      return;
+    }
+    const retag = (scene: TacticalScene): TacticalScene => ({
+      ...scene,
+      tokensState: {
+        ...scene.tokensState,
+        tokens: scene.tokensState.tokens.map((tok) =>
+          tok.characterId === characterId ? { ...tok, ownerMemberId } : tok,
+        ),
+      },
+    });
+    const touches = (scene: TacticalScene) =>
+      scene.tokensState.tokens.some((tok) => tok.characterId === characterId);
+
+    const nextScenes = scenes.map((scene) =>
+      touches(scene) ? retag(scene) : scene,
+    );
+    saveCampaignScenes(campaignId, nextScenes);
+    set({ scenes: nextScenes });
+    const active = nextScenes.find((s) => s.id === activeSceneId);
+    if (active && touches(active)) {
+      broadcastSceneUpdateToRoom(active);
+    }
   },
 
   emitLocalRulerMove: (ruler) => {

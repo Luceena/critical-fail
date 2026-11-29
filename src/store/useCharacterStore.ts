@@ -29,6 +29,7 @@ import {
 import {
   deleteCharacterFromSupabase,
   insertCharacterToSupabase,
+  setCharacterOwnerRemote,
   updateCharacterInSupabase,
 } from "@/lib/supabase";
 import type {
@@ -50,7 +51,7 @@ import {
   useRoomStore,
 } from "./useRoomStore";
 import { useSceneStore } from "./useSceneStore";
-import { guardAction } from "./roleGuard";
+import { guardAction, isSupabaseSession } from "./roleGuard";
 
 export interface CharacterWriteOptions {
   /** A ação chamadora já autorizou (efeito colateral, ex.: avanço de turno). */
@@ -85,6 +86,14 @@ export interface CharacterStoreState {
   createNewCharacter: (overrides?: Partial<CharacterSheetData>) => CampaignCharacter;
   importCharacterJson: (jsonText: string) => CampaignCharacter;
   deleteCharacter: (characterId: string) => void;
+  /**
+   * Mestre entrega a ficha a um membro (`null` = sem dono). Só no modo
+   * Supabase (no demo local as fichas sem dono já são jogáveis por todos).
+   */
+  setCharacterOwner: (
+    characterId: string,
+    memberId: string | null,
+  ) => Promise<boolean>;
 
   // Ações de Jogo integradas ao Chat e ao Mapa Tático
   rollAbilityCheck: (characterId: string, ability: AbilityKey) => void;
@@ -266,6 +275,42 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     set({ characters: nextList, activeCharacterId: nextActive });
     void deleteCharacterFromSupabase(characterId);
     broadcastCharacterDeleteToRoom(characterId);
+  },
+
+  setCharacterOwner: async (characterId, memberId) => {
+    if (!isSupabaseSession()) {
+      return false;
+    }
+    if (!guardAction({ kind: "assign_character_owner" })) {
+      return false;
+    }
+    const result = await setCharacterOwnerRemote(characterId, memberId);
+    if (!result.ok) {
+      useRoomStore.getState().pushNotice(result.error);
+      return false;
+    }
+    const ownerMemberId = result.data.ownerMemberId;
+    let updated: CampaignCharacter | null = null;
+    set((state) => {
+      const nextList = state.characters.map((c) => {
+        if (c.id !== characterId) {
+          return c;
+        }
+        updated = { ...c, ownerMemberId, updatedAt: result.data.updatedAt };
+        return updated;
+      });
+      if (state.campaignId) {
+        saveCampaignCharacters(state.campaignId, nextList);
+      }
+      return { characters: nextList };
+    });
+    if (updated) {
+      broadcastCharacterUpsertToRoom(updated);
+    }
+    useSceneStore
+      .getState()
+      .syncCharacterOwnerOnTokens(characterId, ownerMemberId);
+    return true;
   },
 
   rollAbilityCheck: (characterId, ability) => {

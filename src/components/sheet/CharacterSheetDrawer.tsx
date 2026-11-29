@@ -46,7 +46,10 @@ import {
   useCharacterStore,
   usePreferencesStore,
   useRoomStore,
+  useVisibleCharacters,
 } from "@/store";
+import { CharacterOwnerSelect } from "./CharacterOwnerSelect";
+import { NoCharacterState } from "./NoCharacterState";
 import type {
   AbilityKey,
   CharacterClassKey,
@@ -103,9 +106,14 @@ function formatSigned(value: number): string {
 export function CharacterSheetDrawer() {
   const distanceUnit = usePreferencesStore((state) => state.distanceUnit);
 
-  const characters = useCharacterStore((state) => state.characters);
-  const activeCharacterId = useCharacterStore(
-    (state) => state.activeCharacterId,
+  // Jogador no Supabase: só as próprias fichas. Mestre e modo demo: todas.
+  const {
+    characters,
+    activeCharacter,
+    isRestricted: onlyOwnCharacters,
+  } = useVisibleCharacters();
+  const totalCharacterCount = useCharacterStore(
+    (state) => state.characters.length,
   );
   const isSheetOpen = useCharacterStore((state) => state.isSheetOpen);
   const sheetRollMode = useCharacterStore((state) => state.sheetRollMode);
@@ -205,11 +213,28 @@ export function CharacterSheetDrawer() {
     return null;
   }
 
-  const activeChar =
-    characters.find((c) => c.id === activeCharacterId) ?? characters[0];
+  const activeChar = activeCharacter;
 
   if (!activeChar) {
-    return null;
+    if (!onlyOwnCharacters) {
+      return null;
+    }
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Fichas de personagem"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs"
+      >
+        <button
+          type="button"
+          aria-label="Fechar"
+          onClick={closeSheet}
+          className="absolute inset-0 cursor-default"
+        />
+        <NoCharacterState className="relative" />
+      </div>
+    );
   }
 
   const { sheet } = activeChar;
@@ -477,6 +502,8 @@ export function CharacterSheetDrawer() {
                 </option>
               ))}
             </select>
+
+            <CharacterOwnerSelect characterId={charId} />
 
             <button
               type="button"
@@ -998,7 +1025,7 @@ export function CharacterSheetDrawer() {
                   Descanso Longo (2024)
                 </button>
 
-                {characters.length > 1 && (
+                {totalCharacterCount > 1 && (
                   <button
                     type="button"
                     onClick={() => deleteCharacter(charId)}

@@ -70,7 +70,7 @@ const remote = vi.hoisted(() => {
         updatedAt: "2026-11-29T01:00:00.000Z",
       }),
     ),
-    insertRollLogToSupabase: vi.fn(() => Promise.resolve()),
+    insertRollLogToSupabase: vi.fn(() => ok(null)),
     updateCampaignActiveSceneInSupabase: vi.fn(() => Promise.resolve()),
     deleteSceneFromSupabase: vi.fn(() => Promise.resolve()),
     fetchSceneRemote: vi.fn(() => Promise.resolve(null)),

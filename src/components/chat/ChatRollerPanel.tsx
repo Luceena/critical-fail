@@ -1,7 +1,7 @@
 "use client";
 
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { Dices, Eye, EyeOff, Lock, Send } from "lucide-react";
+import { Eye, EyeOff, Lock, PanelRightClose, Send } from "lucide-react";
 import {
   filterVisibleLogsForViewer,
   parseChatInput,
@@ -10,8 +10,10 @@ import {
 import { cn } from "@/lib/utils";
 import {
   useCharacterStore,
+  useCombatStore,
   usePreferencesStore,
   useRoomStore,
+  useSceneStore,
 } from "@/store";
 import type { ExhaustionLevel, RollMode, RollVisibility } from "@/types";
 import { RollLogCard } from "./RollLogCard";
@@ -52,7 +54,13 @@ const VISIBILITY_OPTIONS: ReadonlyArray<{
 
 const EXHAUSTION_OPTIONS: readonly ExhaustionLevel[] = [0, 1, 2, 3, 4, 5];
 
-export function ChatRollerPanel({ className }: { className?: string }) {
+export function ChatRollerPanel({
+  className,
+  onCollapse,
+}: {
+  className?: string;
+  onCollapse?: () => void;
+}) {
   const distanceUnit = usePreferencesStore((state) => state.distanceUnit);
   const self = useRoomStore((state) => state.self);
   const logs = useRoomStore((state) => state.logs);
@@ -65,6 +73,31 @@ export function ChatRollerPanel({ className }: { className?: string }) {
   const rollConcentrationSave = useCharacterStore(
     (state) => state.rollConcentrationSave,
   );
+  const characters = useCharacterStore((state) => state.characters);
+  const scenes = useSceneStore((state) => state.scenes);
+  const activeSceneId = useSceneStore((state) => state.activeSceneId);
+  const selectedTokenId = useSceneStore((state) => state.selectedTokenId);
+  const applyBatchVitalChange = useCombatStore(
+    (state) => state.applyBatchVitalChange,
+  );
+
+  // Alvo para "Aplicar no alvo": token selecionado no mapa (somente Mestre)
+  const activeScene =
+    scenes.find((sc) => sc.id === activeSceneId) ?? scenes[0] ?? null;
+  const targetToken =
+    self?.role === "gm" && selectedTokenId
+      ? (activeScene?.tokensState.tokens.find((t) => t.id === selectedTokenId) ??
+        null)
+      : null;
+  const targetName = targetToken
+    ? (characters.find((c) => c.id === targetToken.characterId)?.sheet.name ??
+      targetToken.name)
+    : null;
+  const handleApplyDamage = (amount: number) => {
+    if (targetToken && amount > 0) {
+      applyBatchVitalChange([targetToken.id], "damage", amount);
+    }
+  };
 
   const [input, setInput] = useState("");
   const [rollMode, setRollMode] = useState<RollMode>("normal");
@@ -148,31 +181,43 @@ export function ChatRollerPanel({ className }: { className?: string }) {
     <aside
       aria-label="Painel de Chat e Rolagens"
       className={cn(
-        "flex h-full flex-col rounded-2xl border border-slate-800/90 bg-slate-950/90 shadow-2xl",
+        "frame flex h-full flex-col overflow-hidden",
         className,
       )}
     >
       {/* Cabeçalho do Painel */}
-      <div className="flex items-center justify-between border-b border-slate-800/90 px-4 py-3">
-        <div className="flex items-center gap-2">
-          <Dices className="h-4 w-4 text-amber-400" aria-hidden="true" />
-          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-            Chat &amp; Rolagens da Mesa
-          </h2>
+      <div className="flex items-center justify-between border-b border-slate-800 py-2 pr-2 pl-4">
+        <h2 className="text-sm font-bold text-slate-100">Registro da mesa</h2>
+        <div className="flex items-center gap-1">
+          <span className="text-[11px] text-slate-500">
+            {visibleEntries.length}{" "}
+            {visibleEntries.length === 1 ? "entrada" : "entradas"}
+          </span>
+          {onCollapse && (
+            <button
+              type="button"
+              onClick={onCollapse}
+              aria-label="Recolher registro"
+              title="Recolher registro"
+              className="tool-btn h-8 w-8"
+            >
+              <PanelRightClose className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
         </div>
-        <span className="font-mono text-[11px] text-slate-500">
-          {visibleEntries.length}{" "}
-          {visibleEntries.length === 1 ? "registro" : "registros"}
-        </span>
       </div>
 
       {/* Feed de Mensagens e Cards Ricos */}
-      <div className="flex-1 space-y-3 overflow-y-auto p-3.5">
+      <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
         {visibleEntries.length === 0 ? (
-          <div className="flex h-40 flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 p-4 text-center text-xs text-slate-500">
-            Nenhuma rolagem ou mensagem visível ainda. Use a barra de dados ou
-            digite <code className="font-mono text-amber-300">/r 1d20 + 5</code>
-            .
+          <div className="flex h-40 flex-col items-center justify-center gap-1 p-4 text-center">
+            <p className="font-serif text-[15px] text-slate-400 italic">
+              A mesa está em silêncio.
+            </p>
+            <p className="text-xs text-slate-500">
+              Role um dado abaixo ou digite{" "}
+              <code className="font-bold text-amber-400">/r 1d20+5</code>
+            </p>
           </div>
         ) : (
           visibleEntries.map((item) => (
@@ -183,6 +228,10 @@ export function ChatRollerPanel({ className }: { className?: string }) {
               onRerollDie={rerollDieWithInspiration}
               onRollDamage={rollDamageFromCard}
               onRollConcentrationSave={rollConcentrationSave}
+              applyTargetName={targetName}
+              onApplyDamage={
+                self?.role === "gm" ? handleApplyDamage : undefined
+              }
             />
           ))
         )}
@@ -190,7 +239,7 @@ export function ChatRollerPanel({ className }: { className?: string }) {
       </div>
 
       {/* Controles Táticos de Rolagem */}
-      <div className="space-y-2.5 border-t border-slate-800/90 bg-slate-900/60 p-3">
+      <div className="space-y-2 border-t border-slate-800 p-3">
         {/* Linha 1: Visibilidade + Exaustão */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div
@@ -281,10 +330,10 @@ export function ChatRollerPanel({ className }: { className?: string }) {
               type="button"
               onClick={() => handleQuickDie(sides)}
               className={cn(
-                "cursor-pointer rounded-lg border py-1.5 font-mono text-xs font-bold transition-all active:scale-95",
+                "h-8 cursor-pointer rounded-sm border text-xs font-bold transition-all active:scale-95",
                 sides === 20
-                  ? "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
-                  : "border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700 hover:bg-slate-800",
+                  ? "border-amber-500 bg-slate-900 text-amber-200 hover:bg-amber-950"
+                  : "border-slate-700 bg-slate-900 text-slate-300 hover:border-amber-500 hover:text-amber-100",
               )}
             >
               d{sides}
@@ -313,16 +362,16 @@ export function ChatRollerPanel({ className }: { className?: string }) {
                 setCommandError(null);
               }
             }}
-            placeholder="Mensagem ou /r 1d20+5, /gm 2d6, /blind 1d20+3..."
+            placeholder="Fale, ou role: /r 1d20+5 · /gm · /blind"
             aria-label="Campo de mensagem ou comando de rolagem"
-            className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+            className="h-10 min-w-0 flex-1 rounded-sm border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
           />
           <button
             type="submit"
             aria-label="Enviar mensagem ou rolagem"
-            className="inline-flex cursor-pointer items-center justify-center rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-slate-950 transition-colors hover:bg-amber-400"
+            className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-sm border border-amber-400 bg-amber-500 text-[#1a1410] transition-colors hover:bg-amber-400"
           >
-            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            <Send className="h-4 w-4" aria-hidden="true" />
           </button>
         </form>
       </div>

@@ -362,6 +362,8 @@ export interface RollLogPayload {
   damageFormula?: string;
   /** Sinaliza se esta rolagem é um dano crítico dobrado. */
   isCriticalDamageRoll?: boolean;
+  /** Sinaliza que a rolagem é de dano (habilita aplicar o total em um token alvo). */
+  isDamageRoll?: boolean;
   /** Nome de quem acionou Heroic Inspiration por último neste card. */
   heroicInspirationUsedBy?: string;
   /** Alerta automático de Salvaguarda de Concentração disparado ao sofrer dano concentrando. */

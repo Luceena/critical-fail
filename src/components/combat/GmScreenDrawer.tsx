@@ -202,7 +202,7 @@ export function GmScreenDrawer() {
         className="flex-1 cursor-default"
       />
 
-      <div className="flex h-full w-full max-w-2xl flex-col border-l border-amber-500/30 bg-[#080b14] text-slate-100 shadow-2xl">
+      <div className="flex h-full w-full max-w-2xl flex-col border-l border-bronze bg-panel text-slate-100 shadow-2xl">
         {/* Cabeçalho */}
         <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950 px-4 py-3">
           <div className="flex items-center gap-2">

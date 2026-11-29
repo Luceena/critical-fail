@@ -388,3 +388,54 @@ export function computeAreaGeometryFeet(
     }
   }
 }
+
+/**
+ * Distância tática entre duas criaturas considerando o espaço que cada token ocupa
+ * (borda a borda, como no D&D 5.5e): tokens adjacentes ficam a `5 ft`; sobrepostos a `0 ft`.
+ * Em `'grid_5ft'` usa Chebyshev sobre os quadrados ocupados; em `'euclidean'` usa a menor
+ * distância entre as bordas somada a `5 ft`.
+ */
+export function measureTokenGapFeet(
+  aTopLeftFeet: TacticalPointFeet,
+  aSizeFeet: number,
+  bTopLeftFeet: TacticalPointFeet,
+  bSizeFeet: number,
+  mode: DistanceMeasurementMode = "grid_5ft",
+): TacticalDistanceMeasurement {
+  const gapX = Math.max(
+    0,
+    bTopLeftFeet.xFeet - (aTopLeftFeet.xFeet + aSizeFeet),
+    aTopLeftFeet.xFeet - (bTopLeftFeet.xFeet + bSizeFeet),
+  );
+  const gapY = Math.max(
+    0,
+    bTopLeftFeet.yFeet - (aTopLeftFeet.yFeet + aSizeFeet),
+    aTopLeftFeet.yFeet - (bTopLeftFeet.yFeet + bSizeFeet),
+  );
+
+  const overlapX =
+    aTopLeftFeet.xFeet < bTopLeftFeet.xFeet + bSizeFeet &&
+    bTopLeftFeet.xFeet < aTopLeftFeet.xFeet + aSizeFeet;
+  const overlapY =
+    aTopLeftFeet.yFeet < bTopLeftFeet.yFeet + bSizeFeet &&
+    bTopLeftFeet.yFeet < aTopLeftFeet.yFeet + aSizeFeet;
+  if (overlapX && overlapY) {
+    return { distanceFeet: 0, squares: 0 };
+  }
+
+  if (mode === "grid_5ft") {
+    const gapFeet =
+      Math.round(Math.max(gapX, gapY) / FEET_PER_SQUARE) * FEET_PER_SQUARE;
+    const distanceFeet = normalizeCoord(gapFeet + FEET_PER_SQUARE);
+    return {
+      distanceFeet,
+      squares: normalizeCoord(distanceFeet / FEET_PER_SQUARE),
+    };
+  }
+
+  const distanceFeet = Number((Math.hypot(gapX, gapY) + FEET_PER_SQUARE).toFixed(2));
+  return {
+    distanceFeet,
+    squares: Number((distanceFeet / FEET_PER_SQUARE).toFixed(2)),
+  };
+}

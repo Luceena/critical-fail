@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import dynamic from "next/dynamic";
-import { InitiativeTracker } from "@/components/combat/InitiativeTracker";
 import { useSceneStore } from "@/store";
 import type { TacticalPointFeet } from "@/types";
 import {
@@ -15,14 +14,14 @@ const DynamicTacticalMapStageInner = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="flex min-h-[420px] w-full flex-1 items-center justify-center rounded-xl border border-slate-800 bg-[#05070d] font-mono text-xs text-slate-400">
-        Inicializando palco tático Konva 2D (client-only)...
+      <div className="absolute inset-0 flex items-center justify-center bg-ink font-display text-sm tracking-[0.12em] text-slate-500">
+        Acendendo as tochas…
       </div>
     ),
   },
 );
 
-const DEFAULT_CAMERA: CameraTransform = { x: 16, y: 16, scale: 0.9 };
+const DEFAULT_CAMERA: CameraTransform = { x: 110, y: 96, scale: 0.9 };
 
 export function TacticalMapStage() {
   const appendFogOperation = useSceneStore((state) => state.appendFogOperation);
@@ -52,7 +51,17 @@ export function TacticalMapStage() {
   };
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col gap-2">
+    <>
+      <DynamicTacticalMapStageInner
+        camera={camera}
+        onCameraChange={setCamera}
+        polygonVerticesFeet={polygonVerticesFeet}
+        onAddPolygonVertex={(pt) =>
+          setPolygonVerticesFeet((prev) => [...prev, pt])
+        }
+        onFinishPolygon={handleFinishPolygon}
+      />
+
       <TacticalMapToolbar
         camera={camera}
         onResetCamera={() => setCamera(DEFAULT_CAMERA)}
@@ -60,21 +69,6 @@ export function TacticalMapStage() {
         onFinishPolygon={handleFinishPolygon}
         onCancelPolygon={handleCancelPolygon}
       />
-
-      <div className="relative flex min-h-0 flex-1 flex-col">
-        {/* Contador de Iniciativa Flutuante estilo Turn Order do Roll20 */}
-        <InitiativeTracker />
-
-        <DynamicTacticalMapStageInner
-          camera={camera}
-          onCameraChange={setCamera}
-          polygonVerticesFeet={polygonVerticesFeet}
-          onAddPolygonVertex={(pt) =>
-            setPolygonVerticesFeet((prev) => [...prev, pt])
-          }
-          onFinishPolygon={handleFinishPolygon}
-        />
-      </div>
-    </div>
+    </>
   );
 }

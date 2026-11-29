@@ -18,7 +18,7 @@ export default function CampaignRoomPage({
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen items-center justify-center bg-[#070a12] font-mono text-xs text-slate-400">
+        <div className="flex min-h-screen items-center justify-center bg-ink font-display text-sm tracking-[0.12em] text-slate-500">
           Carregando mesa tática...
         </div>
       }

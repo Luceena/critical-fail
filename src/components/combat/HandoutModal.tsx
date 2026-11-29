@@ -53,7 +53,7 @@ export function HandoutModal() {
       aria-label={`Handout: ${activeHandout.title}`}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
     >
-      <div className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-[#0b0f1b] text-slate-100 shadow-[0_0_50px_rgba(245,158,11,0.18)]">
+      <div className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden frame-flat text-slate-100 shadow-[0_20px_60px_rgba(0,0,0,0.7)]">
         <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
             <ScrollText className="h-5 w-5 text-amber-400" aria-hidden="true" />

@@ -35,6 +35,9 @@ export interface RollLogCardProps {
     dc: number,
     spellName?: string,
   ) => void;
+  /** Nome do token alvo selecionado no mapa (habilita "Aplicar no alvo" para o Mestre). */
+  applyTargetName?: string | null;
+  onApplyDamage?: (amount: number) => void;
 }
 
 const VISIBILITY_BADGE: Readonly<
@@ -72,12 +75,15 @@ export function RollLogCard({
   onRerollDie,
   onRollDamage,
   onRollConcentrationSave,
+  applyTargetName,
+  onApplyDamage,
 }: RollLogCardProps) {
   const [inspirationArmed, setInspirationArmed] = useState(false);
+  const [appliedLabel, setAppliedLabel] = useState<string | null>(null);
 
   if (item.viewType === "blind_masked") {
     return (
-      <article className="rounded-xl border border-purple-500/30 bg-purple-950/20 p-3 shadow-sm">
+      <article className="animate-roll-in rounded-sm border border-purple-800 bg-purple-950 p-3">
         <div className="flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-1.5 font-semibold text-slate-200">
             <span
@@ -98,7 +104,7 @@ export function RollLogCard({
           </p>
         )}
 
-        <p className="mt-1.5 flex items-center gap-2 rounded-lg border border-purple-500/20 bg-slate-950/70 px-3 py-2 font-mono text-xs text-purple-300">
+        <p className="mt-1.5 flex items-center gap-2 rounded-sm border border-purple-900 bg-slate-950 px-3 py-2 text-xs text-purple-300">
           <EyeOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           {item.maskedText}
         </p>
@@ -112,7 +118,14 @@ export function RollLogCard({
   // Card de mensagem de texto comum
   if (entry.kind === "chat" || !entry.payload.rollResult) {
     return (
-      <article className="rounded-xl border border-slate-800/90 bg-slate-900/60 p-3">
+      <article
+        className={cn(
+          "animate-roll-in rounded-sm p-3",
+          entry.authorRole === "gm"
+            ? "border-b border-slate-800 px-1"
+            : "border border-slate-800 bg-slate-900",
+        )}
+      >
         <div className="flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-1.5 font-semibold text-slate-200">
             <span
@@ -149,12 +162,19 @@ export function RollLogCard({
             </time>
           </div>
         </div>
-        <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-200">
+        <p
+          className={cn(
+            "mt-2 whitespace-pre-wrap break-words",
+            entry.authorRole === "gm"
+              ? "font-serif text-[15px] leading-snug text-slate-200 italic"
+              : "text-sm leading-relaxed text-slate-200",
+          )}
+        >
           {entry.payload.text}
         </p>
 
         {entry.payload.concentrationPrompt && onRollConcentrationSave && (
-          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-sm border border-amber-800 bg-amber-950 px-3 py-2">
             <span className="font-mono text-xs font-semibold text-amber-200">
               CD {entry.payload.concentrationPrompt.dc} · Constituição
             </span>
@@ -184,16 +204,20 @@ export function RollLogCard({
   const masteryInfo = masteryKey ? WEAPON_MASTERIES[masteryKey] : null;
   const labelEntries = Object.entries(roll.damageByLabel);
   const d20Meta = entry.payload.d20Test;
+  const isDamage = Boolean(
+    entry.payload.isDamageRoll || entry.payload.isCriticalDamageRoll,
+  );
+  const canApply = isDamage && Boolean(onApplyDamage);
 
   return (
     <article
       className={cn(
-        "rounded-xl border p-3.5 shadow-md transition-colors",
+        "animate-roll-in rounded-sm border p-3",
         roll.isCriticalSuccess
-          ? "border-amber-400/60 bg-gradient-to-b from-amber-950/30 via-slate-900/90 to-slate-950"
+          ? "border-amber-500 bg-[#251d12] shadow-[0_0_16px_rgba(226,192,122,0.18)]"
           : roll.isCriticalFailure
-            ? "border-rose-500/50 bg-gradient-to-b from-rose-950/30 via-slate-900/90 to-slate-950"
-            : "border-slate-800 bg-slate-900/80",
+            ? "border-rose-700 bg-[#1f1310]"
+            : "border-slate-700 bg-slate-900",
       )}
     >
       {/* Cabeçalho: Autor + Visibilidade */}
@@ -229,15 +253,30 @@ export function RollLogCard({
         </div>
       </div>
 
-      {/* Rótulo da Ação + Fórmula */}
-      <div className="mt-2 flex items-baseline justify-between gap-2">
-        <div>
+      {/* Resultado em destaque + rótulo da ação */}
+      <div className="mt-2 flex items-center gap-3">
+        <div
+          className={cn(
+            "animate-die-tumble min-w-[52px] text-center font-display text-[34px] leading-none font-bold",
+            roll.isCriticalSuccess
+              ? "text-amber-200"
+              : roll.isCriticalFailure
+                ? "text-rose-300"
+                : isDamage
+                  ? "text-rose-300"
+                  : "text-slate-50",
+          )}
+          aria-label={`Total ${roll.total}`}
+        >
+          {roll.total}
+        </div>
+        <div className="min-w-0">
           {entry.payload.text && (
-            <h4 className="text-xs font-bold tracking-wide text-slate-100">
+            <h4 className="text-[13px] leading-tight font-bold text-slate-100">
               {entry.payload.text}
             </h4>
           )}
-          <p className="font-mono text-[11px] text-slate-400">
+          <p className="text-xs text-slate-400">
             {roll.expression}
             {d20Meta && d20Meta.rollMode !== "normal" && (
               <span className="ml-1.5 text-amber-300">
@@ -251,22 +290,6 @@ export function RollLogCard({
             )}
           </p>
         </div>
-
-        {/* Total em destaque */}
-        <div
-          className={cn(
-            "flex min-w-[48px] flex-col items-center justify-center rounded-lg border px-2.5 py-1 font-mono",
-            roll.isCriticalSuccess
-              ? "border-amber-400/70 bg-amber-500/20 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.25)]"
-              : roll.isCriticalFailure
-                ? "border-rose-500/70 bg-rose-500/20 text-rose-200"
-                : "border-slate-700 bg-slate-950 text-slate-50",
-          )}
-        >
-          <span className="text-lg font-extrabold leading-none">
-            {roll.total}
-          </span>
-        </div>
       </div>
 
       {/* Banners de 20 Natural / 1 Natural / Dano Crítico */}
@@ -275,14 +298,14 @@ export function RollLogCard({
         entry.payload.isCriticalDamageRoll) && (
         <div className="mt-2 flex flex-wrap gap-1.5">
           {roll.isCriticalSuccess && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[11px] font-bold text-amber-200">
+            <span className="inline-flex items-center gap-1 rounded-sm bg-amber-500 px-2 py-0.5 text-[11px] font-extrabold tracking-wide text-[#1a1410] uppercase">
               <Sparkles className="h-3 w-3" aria-hidden="true" />
-              20 Natural · Sucesso Crítico!
+              Crítico · 20 natural
             </span>
           )}
           {roll.isCriticalFailure && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-rose-500/50 bg-rose-500/20 px-2 py-0.5 text-[11px] font-bold text-rose-200">
-              1 Natural · Falha Crítica
+            <span className="inline-flex items-center gap-1 rounded-sm bg-rose-600 px-2 py-0.5 text-[11px] font-extrabold tracking-wide text-rose-50 uppercase">
+              Falha crítica · 1 natural
             </span>
           )}
           {entry.payload.isCriticalDamageRoll && (
@@ -299,7 +322,7 @@ export function RollLogCard({
         {roll.groups.map((group, gIdx) => (
           <div
             key={`${gIdx}-${group.sides}-${group.label ?? "raw"}`}
-            className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-800/90 bg-slate-950/80 px-2 py-1"
+            className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-slate-800 bg-slate-950 px-2 py-1"
           >
             <span className="mr-0.5 font-mono text-[10px] text-slate-500">
               {group.sign === -1 ? "-" : ""}d{group.sides}
@@ -389,10 +412,11 @@ export function RollLogCard({
 
       {/* Badge e resumo de Weapon Mastery (Inglês técnico + resumo PT-BR) */}
       {masteryInfo && (
-        <div className="mt-2.5 rounded-lg border border-emerald-500/25 bg-emerald-950/20 px-2.5 py-2">
+        <div className="mt-2.5 rounded-sm border border-slate-800 bg-slate-950 px-2.5 py-2">
           <div className="flex items-center justify-between gap-2">
             <span className="font-mono text-[11px] font-bold text-emerald-300">
-              Weapon Mastery: {masteryInfo.name}
+              <span className="text-slate-400">Mastery</span>{" "}
+              <span className="text-amber-300">{masteryInfo.name}</span>
             </span>
             {masteryInfo.pushDistanceFeet !== undefined && (
               <span className="font-mono text-[10px] font-semibold text-amber-300">
@@ -465,6 +489,41 @@ export function RollLogCard({
           </>
         )}
 
+        {canApply && (
+          <>
+            <button
+              type="button"
+              disabled={!applyTargetName}
+              onClick={() => {
+                onApplyDamage?.(roll.total);
+                setAppliedLabel(`${roll.total} em ${applyTargetName}`);
+              }}
+              title={
+                applyTargetName
+                  ? `Aplicar ${roll.total} de dano em ${applyTargetName}`
+                  : "Selecione um token no mapa para aplicar o dano"
+              }
+              className="inline-flex cursor-pointer items-center gap-1 rounded-sm border border-rose-800 bg-rose-900 px-2.5 py-1 text-[11px] font-bold text-rose-100 transition-colors hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Flame className="h-3 w-3" aria-hidden="true" />
+              {applyTargetName ? `Aplicar em ${applyTargetName}` : "Aplicar no alvo"}
+            </button>
+            <button
+              type="button"
+              disabled={!applyTargetName}
+              onClick={() => {
+                const half = Math.floor(roll.total / 2);
+                onApplyDamage?.(half);
+                setAppliedLabel(`${half} (metade) em ${applyTargetName}`);
+              }}
+              title="Aplicar metade (resistência ou salvaguarda bem-sucedida)"
+              className="cursor-pointer rounded-sm border border-rose-900 px-2 py-1 text-[11px] font-bold text-rose-200 transition-colors hover:bg-rose-950 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              ½
+            </button>
+          </>
+        )}
+
         <button
           type="button"
           onClick={() => setInspirationArmed((prev) => !prev)}
@@ -479,6 +538,12 @@ export function RollLogCard({
           {inspirationArmed ? "Clique em um dado..." : "Heroic Inspiration"}
         </button>
       </div>
+
+      {appliedLabel && (
+        <p role="status" className="mt-1.5 text-[11px] font-semibold text-rose-300">
+          Dano aplicado: {appliedLabel}
+        </p>
+      )}
     </article>
   );
 }

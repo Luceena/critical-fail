@@ -149,7 +149,8 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
     set({
       campaignId,
       encounter: loadedEncounter,
-      isTurnOrderOpen: loadedEncounter.active,
+      // A faixa de iniciativa no topo já mostra o combate; o gerenciador abre sob demanda
+      isTurnOrderOpen: false,
       bestiary: loadCampaignBestiary(campaignId),
       gmNotes: loadCampaignGmNotes(campaignId),
       handouts: loadCampaignHandouts(campaignId),
@@ -230,7 +231,7 @@ export const useCombatStore = create<CombatStoreState>((set, get) => ({
       combatants: sorted,
     };
 
-    set({ encounter: nextEncounter, isTurnOrderOpen: true });
+    set({ encounter: nextEncounter });
     persistAndSyncEncounter(campaignId, nextEncounter);
 
     useRoomStore
@@ -1026,7 +1027,7 @@ registerRoomCombatSyncHooks({
       }
       return {
         encounter,
-        isTurnOrderOpen: encounter.active ? true : state.isTurnOrderOpen,
+        isTurnOrderOpen: encounter.active ? state.isTurnOrderOpen : false,
       };
     });
   },
@@ -1049,7 +1050,7 @@ registerRoomCombatSyncHooks({
       return {
         campaignId,
         encounter,
-        isTurnOrderOpen: encounter.active ? true : state.isTurnOrderOpen,
+        isTurnOrderOpen: encounter.active ? state.isTurnOrderOpen : false,
         ...(activeSharedHandout !== undefined ? { activeSharedHandout } : {}),
       };
     });

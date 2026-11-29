@@ -421,3 +421,44 @@ export function projectEncounterForViewer(
     hiddenTurnActive: activeIsHidden,
   };
 }
+
+// ============================================================================
+// Estado de Vida Descritivo (visão dos Jogadores sobre inimigos)
+// ============================================================================
+
+export type HealthDescriptorKey = "unhurt" | "wounded" | "bloodied" | "down";
+
+export interface HealthDescriptor {
+  readonly key: HealthDescriptorKey;
+  readonly labelPtBr: string;
+}
+
+const HEALTH_DESCRIPTORS: Readonly<Record<HealthDescriptorKey, string>> = {
+  unhurt: "Ileso",
+  wounded: "Ferido",
+  bloodied: "Muito ferido",
+  down: "Caído",
+};
+
+/**
+ * Converte PV numéricos em um estado descritivo para quem não deve ver números
+ * (Jogadores olhando inimigos): Ileso (cheio), Ferido (> 50%), Muito ferido (≤ 50%) e Caído (0).
+ */
+export function describeHealth(
+  hpCurrent: number,
+  hpMax: number,
+): HealthDescriptor {
+  const safeMax = Math.max(1, hpMax);
+  const current = Math.max(0, Math.min(hpCurrent, safeMax));
+  let key: HealthDescriptorKey;
+  if (current <= 0) {
+    key = "down";
+  } else if (current >= safeMax) {
+    key = "unhurt";
+  } else if (current * 2 > safeMax) {
+    key = "wounded";
+  } else {
+    key = "bloodied";
+  }
+  return { key, labelPtBr: HEALTH_DESCRIPTORS[key] };
+}

@@ -10,6 +10,8 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/integration/**/*.test.ts"],
+    // Realtime local só privado (ver tests/integration/globalSetup.ts)
+    globalSetup: ["tests/integration/globalSetup.ts"],
     testTimeout: 20000,
     hookTimeout: 60000,
     // Os arquivos compartilham o mesmo banco; sequencial evita flutuação.

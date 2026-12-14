@@ -17,7 +17,9 @@ export {
 } from "./useCharacterStore";
 
 export {
+  selectViewedScene,
   useSceneStore,
+  type DrawingDraftConfig,
   type MapTool,
   type SceneStoreState,
   type TemplateDraftConfig,

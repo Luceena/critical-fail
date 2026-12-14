@@ -8,7 +8,9 @@ import {
   computeAreaGeometryFeet,
   feetToCanvasPx,
   getTokenCenterFeet,
+  measurePolylineDistanceFeet,
   measureTacticalDistanceFeet,
+  measureTokenGapFeet,
   snapFeetToGrid,
   snapTokenDropCenterToGrid,
 } from "./grid";
@@ -89,6 +91,60 @@ describe("src/engine/grid", () => {
       const euclid = measureTacticalDistanceFeet(from, to, "euclidean");
       expect(euclid).toEqual({ distanceFeet: 25, squares: 5 });
       expect(formatDistance(euclid.distanceFeet, "m")).toBe("7,5 m");
+    });
+
+    it("mede polilinha com múltiplos waypoints somando os segmentos", () => {
+      const points = [
+        { xFeet: 0, yFeet: 0 },
+        { xFeet: 15, yFeet: 0 },
+        { xFeet: 15, yFeet: 10 },
+      ];
+      expect(measurePolylineDistanceFeet(points, "grid_5ft")).toEqual({
+        distanceFeet: 25,
+        squares: 5,
+      });
+      expect(measurePolylineDistanceFeet([{ xFeet: 0, yFeet: 0 }], "grid_5ft")).toEqual({
+        distanceFeet: 0,
+        squares: 0,
+      });
+    });
+
+    it("mede distância 3D borda-a-borda considerando elevação dos tokens", () => {
+      const a = { xFeet: 10, yFeet: 10 };
+      const b = { xFeet: 10, yFeet: 10 };
+
+      // Mesmo x/y, mas b voando a 20 ft acima de a (a ocupa 0..5, b ocupa 20..25 -> gapZ = 15 -> 20 ft)
+      expect(measureTokenGapFeet(a, 5, b, 5, "grid_5ft", 0, 20)).toEqual({
+        distanceFeet: 20,
+        squares: 4,
+      });
+      // Adjacente vertical (0..5 e 5..10 -> 5 ft)
+      expect(measureTokenGapFeet(a, 5, b, 5, "grid_5ft", 0, 5)).toEqual({
+        distanceFeet: 5,
+        squares: 1,
+      });
+      // Sobreposto nos 3 eixos -> 0 ft
+      expect(measureTokenGapFeet(a, 5, b, 5, "grid_5ft", 0, 0)).toEqual({
+        distanceFeet: 0,
+        squares: 0,
+      });
+      // Diagonal 3D euclidiana: gapX=15, gapY=0, gapZ=20 -> hypot=25 + 5 = 30 ft
+      expect(
+        measureTokenGapFeet(
+          { xFeet: 0, yFeet: 0 },
+          5,
+          { xFeet: 20, yFeet: 0 },
+          5,
+          "euclidean",
+          0,
+          25,
+        ),
+      ).toEqual({ distanceFeet: 30, squares: 6 });
+      // Elevação negativa (submerso)
+      expect(measureTokenGapFeet(a, 5, b, 5, "grid_5ft", -15, 0)).toEqual({
+        distanceFeet: 15,
+        squares: 3,
+      });
     });
   });
 

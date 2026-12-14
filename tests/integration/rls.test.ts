@@ -53,6 +53,7 @@ interface LogRow {
 interface SceneOpResult {
   tokensState: TokensStateData;
   templateId: string | null;
+  drawingId?: string | null;
 }
 
 const INVITE_ALPHABET = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8,}$/;
@@ -796,6 +797,130 @@ describe("player: escrita permitida", () => {
     expect(
       state.tokensState.tokens.find((t) => t.id === "tok-hero")
         ?.isConcentrating,
+    ).toBe(false);
+  });
+
+  it("elevação e desenhos livres: whitelist no servidor, id/autoria forçados e bloqueio de exclusão alheia", async () => {
+    const elevated = expectOk(
+      await player.rpc("player_scene_op", {
+        p_scene_id: SCENE_ID,
+        p_op: {
+          kind: "set_token_elevation",
+          tokenId: "tok-hero",
+          elevationFeet: 20,
+        },
+      }),
+    ) as SceneOpResult;
+    expect(
+      elevated.tokensState.tokens.find((t) => t.id === "tok-hero")
+        ?.elevationFeet,
+    ).toBe(20);
+
+    const forbiddenElev = expectError(
+      await player.rpc("player_scene_op", {
+        p_scene_id: SCENE_ID,
+        p_op: {
+          kind: "set_token_elevation",
+          tokenId: "tok-ogro",
+          elevationFeet: 15,
+        },
+      }),
+    );
+    expect(forbiddenElev.message).toContain("forbidden");
+
+    const added = expectOk(
+      await player.rpc("player_scene_op", {
+        p_scene_id: SCENE_ID,
+        p_op: {
+          kind: "add_drawing",
+          drawing: {
+            id: "id-falso-cliente",
+            kind: "arrow",
+            color: "#ef4444",
+            strokeWidthPx: 4,
+            fromFeet: { xFeet: 5, yFeet: 5 },
+            toFeet: { xFeet: 25, yFeet: 10 },
+            authorMemberId: gmMember.id,
+            injectedPayload: "ignorado",
+          },
+        },
+      }),
+    ) as SceneOpResult;
+    expect(added.drawingId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(added.drawingId).not.toBe("id-falso-cliente");
+    const serverDrawing = added.tokensState.drawings?.find(
+      (d) => d.id === added.drawingId,
+    ) as Record<string, unknown> | undefined;
+    expect(serverDrawing?.authorMemberId).toBe(playerMember.id);
+    expect(serverDrawing).not.toHaveProperty("injectedPayload");
+
+    const badDrawing = expectError(
+      await player.rpc("player_scene_op", {
+        p_scene_id: SCENE_ID,
+        p_op: {
+          kind: "add_drawing",
+          drawing: {
+            id: "d-bad",
+            kind: "freehand",
+            color: "#fff",
+            strokeWidthPx: 3,
+            pointsFeet: [0, 0, 999999, 10],
+          },
+        },
+      }),
+    );
+    expect(badDrawing.message).toContain("invalid_drawing");
+
+    const gmAdded = expectOk(
+      await gm.rpc("player_scene_op", {
+        p_scene_id: SCENE_ID,
+        p_op: {
+          kind: "add_drawing",
+          drawing: {
+            id: "gm-note",
+            kind: "text",
+            color: "#f59e0b",
+            positionFeet: { xFeet: 15, yFeet: 15 },
+            text: "Alçapão",
+          },
+        },
+      }),
+    ) as SceneOpResult;
+    const forbiddenRemove = expectError(
+      await player.rpc("player_scene_op", {
+        p_scene_id: SCENE_ID,
+        p_op: {
+          kind: "remove_own_drawing",
+          drawingId: gmAdded.drawingId,
+        },
+      }),
+    );
+    expect(forbiddenRemove.message).toContain("forbidden");
+
+    const playerRemoved = expectOk(
+      await player.rpc("player_scene_op", {
+        p_scene_id: SCENE_ID,
+        p_op: {
+          kind: "remove_own_drawing",
+          drawingId: added.drawingId,
+        },
+      }),
+    ) as SceneOpResult;
+    expect(
+      playerRemoved.tokensState.drawings?.some((d) => d.id === added.drawingId),
+    ).toBe(false);
+
+    const gmRemoved = expectOk(
+      await gm.rpc("player_scene_op", {
+        p_scene_id: SCENE_ID,
+        p_op: {
+          kind: "remove_own_drawing",
+          drawingId: gmAdded.drawingId,
+        },
+      }),
+    ) as SceneOpResult;
+    expect(
+      gmRemoved.tokensState.drawings?.some((d) => d.id === gmAdded.drawingId),
     ).toBe(false);
   });
 

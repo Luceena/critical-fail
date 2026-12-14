@@ -2,6 +2,8 @@
 
 import { type FormEvent, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   Eye,
   EyeOff,
   Flame,
@@ -27,6 +29,8 @@ import {
 } from "@/lib/ui/color";
 import { cn } from "@/lib/utils";
 import {
+  isAllowed,
+  selectViewedScene,
   useCharacterStore,
   useCombatStore,
   usePreferencesStore,
@@ -64,9 +68,11 @@ export function TargetCard() {
 
   const scenes = useSceneStore((state) => state.scenes);
   const activeSceneId = useSceneStore((state) => state.activeSceneId);
+  const viewingSceneId = useSceneStore((state) => state.viewingSceneId);
   const selectedTokenId = useSceneStore((state) => state.selectedTokenId);
   const distanceMode = useSceneStore((state) => state.distanceMode);
   const setSelectedTokenId = useSceneStore((state) => state.setSelectedTokenId);
+  const setTokenElevation = useSceneStore((state) => state.setTokenElevation);
   const toggleTokenHidden = useSceneStore((state) => state.toggleTokenHidden);
   const removeToken = useSceneStore((state) => state.removeToken);
   const attachEmanationToToken = useSceneStore(
@@ -83,8 +89,12 @@ export function TargetCard() {
 
   const [amount, setAmount] = useState("5");
 
-  const activeScene =
-    scenes.find((s) => s.id === activeSceneId) ?? scenes[0] ?? null;
+  const activeScene = selectViewedScene(
+    scenes,
+    activeSceneId,
+    viewingSceneId,
+    isGm,
+  );
   const token =
     activeScene?.tokensState.tokens.find((t) => t.id === selectedTokenId) ??
     null;
@@ -120,6 +130,9 @@ export function TargetCard() {
     ? (characters.find((c) => c.id === myToken.characterId)?.sheet.name ??
       myToken.name)
     : null;
+  const tokenElevation = token.elevationFeet ?? 0;
+  const myElevation = myToken?.elevationFeet ?? 0;
+  const is3dGap = myToken ? tokenElevation !== myElevation : false;
   const gap = myToken
     ? measureTokenGapFeet(
         myToken.position,
@@ -127,8 +140,11 @@ export function TargetCard() {
         token.position,
         token.sizeFeet,
         distanceMode,
+        myElevation,
+        tokenElevation,
       )
     : null;
+  const canEditElevation = isAllowed({ kind: "set_token_elevation", token });
 
   const inEncounter = encounter.combatants.some((c) => c.tokenId === token.id);
   const parsedAmount = Math.max(0, Math.trunc(Number(amount) || 0));
@@ -217,7 +233,57 @@ export function TargetCard() {
           >
             <Ruler className="h-3 w-3" aria-hidden="true" />
             {formatDistance(gap.distanceFeet, distanceUnit)}
+            {is3dGap && <span className="text-sky-300">3D</span>}
             <span className="font-medium text-slate-400">de {myCharName}</span>
+          </span>
+        )}
+
+        {(tokenElevation !== 0 || canEditElevation) && (
+          <span className="inline-flex items-center gap-1 rounded-sm border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-xs font-bold text-sky-200">
+            {tokenElevation >= 0 ? (
+              <ArrowUp className="h-3 w-3 text-sky-400" aria-hidden="true" />
+            ) : (
+              <ArrowDown className="h-3 w-3 text-sky-400" aria-hidden="true" />
+            )}
+            <span>
+              {tokenElevation === 0
+                ? "Chão"
+                : `${tokenElevation > 0 ? "+" : "-"}${formatDistance(Math.abs(tokenElevation), distanceUnit)}`}
+            </span>
+            {canEditElevation && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setTokenElevation(token.id, tokenElevation - 5)
+                  }
+                  aria-label="Reduzir elevação"
+                  className="ml-0.5 cursor-pointer rounded bg-slate-800 px-1 text-[11px] hover:bg-slate-700"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setTokenElevation(token.id, tokenElevation + 5)
+                  }
+                  aria-label="Aumentar elevação"
+                  className="cursor-pointer rounded bg-slate-800 px-1 text-[11px] hover:bg-slate-700"
+                >
+                  +
+                </button>
+                {tokenElevation !== 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setTokenElevation(token.id, 0)}
+                    title="Voltar ao chão"
+                    className="cursor-pointer rounded bg-slate-800 px-1 text-[10px] text-slate-300 hover:bg-slate-700"
+                  >
+                    0
+                  </button>
+                )}
+              </>
+            )}
           </span>
         )}
 

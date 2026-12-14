@@ -210,7 +210,41 @@ export interface SceneToken extends TokenSummary {
   isConcentrating?: boolean;
   conditions?: ActiveCondition[];
   ownerMemberId?: string | null;
+  /** Elevação vertical em pés canônicos (`0` = chão; positivo = voando; negativo = submerso). */
+  elevationFeet?: number;
 }
+
+/**
+ * Desenho ou anotação tática feita diretamente sobre o mapa.
+ */
+export type MapDrawingItem =
+  | {
+      id: string;
+      kind: "freehand";
+      color: string;
+      strokeWidthPx: number;
+      /** Pares `[x1, y1, x2, y2, ...]` em pés canônicos. */
+      pointsFeet: number[];
+      authorMemberId?: string | null;
+    }
+  | {
+      id: string;
+      kind: "arrow";
+      color: string;
+      strokeWidthPx: number;
+      fromFeet: TacticalPointFeet;
+      toFeet: TacticalPointFeet;
+      authorMemberId?: string | null;
+    }
+  | {
+      id: string;
+      kind: "text";
+      color: string;
+      positionFeet: TacticalPointFeet;
+      text: string;
+      fontSizePx?: number;
+      authorMemberId?: string | null;
+    };
 
 /**
  * Template de Área de Efeito D&D 5.5e posicionado sobre o mapa.
@@ -237,6 +271,7 @@ export interface PlacedAreaTemplate {
 export interface TokensStateData {
   tokens: SceneToken[];
   templates?: PlacedAreaTemplate[];
+  drawings?: MapDrawingItem[];
   backdropTheme?: SceneBackdropTheme;
   gridOpacity?: number;
   gridColor?: string;
@@ -473,4 +508,7 @@ export type PlayerSceneOp =
       kind: "set_own_concentration";
       characterId: string;
       isConcentrating: boolean;
-    };
+    }
+  | { kind: "set_token_elevation"; tokenId: string; elevationFeet: number }
+  | { kind: "add_drawing"; drawing: MapDrawingItem }
+  | { kind: "remove_own_drawing"; drawingId: string };

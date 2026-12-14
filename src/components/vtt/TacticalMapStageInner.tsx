@@ -21,7 +21,6 @@ import {
   feetDistanceToCanvasPx,
   feetToCanvasPx,
   formatDistance,
-  getEffectiveSpeedFeet,
   getTokenCenterFeet,
   measureTacticalDistanceFeet,
   projectEncounterForViewer,
@@ -38,6 +37,7 @@ import {
 import { useCanvasFonts } from "@/lib/ui/useCanvasFonts";
 import {
   isAllowed,
+  selectViewedScene,
   useCharacterStore,
   useCombatStore,
   usePreferencesStore,
@@ -49,7 +49,11 @@ import type {
   SceneBackdropTheme,
   TacticalPointFeet,
 } from "@/types";
+import { MapDrawingsLayer, type ActiveDrawingPreview } from "./MapDrawingsLayer";
+import { MovementTrailLayer } from "./MovementTrailLayer";
+import { ScenePreviewBanner } from "./ScenePreviewBanner";
 import type { CameraTransform } from "./TacticalMapToolbar";
+import { TokenElevationRig } from "./TokenElevationRig";
 
 export interface TacticalMapStageInnerProps {
   camera: CameraTransform;
@@ -67,6 +71,29 @@ const GOLD = "#e2c07a";
 const LEGACY_GRID_COLOR = "#334155";
 const DEFAULT_GRID_COLOR = "#0a0806";
 const MAX_SCALE = 3.0;
+
+/**
+ * Reduz um array plano `[x1, y1, x2, y2, ...]` para no máximo `maxPairs`
+ * pares uniformemente distribuídos, preservando o primeiro e o último ponto.
+ */
+function downsampleFlatPoints(
+  points: readonly number[],
+  maxPairs = 250,
+): number[] {
+  const pairCount = Math.floor(points.length / 2);
+  if (pairCount <= maxPairs) {
+    return points.slice(0, pairCount * 2);
+  }
+  const out: number[] = [];
+  for (let i = 0; i < maxPairs; i++) {
+    const srcPair =
+      i === maxPairs - 1
+        ? pairCount - 1
+        : Math.round((i * (pairCount - 1)) / (maxPairs - 1));
+    out.push(points[srcPair * 2]!, points[srcPair * 2 + 1]!);
+  }
+  return out;
+}
 
 function ProceduralBackdrop({
   theme,
@@ -212,21 +239,30 @@ export default function TacticalMapStageInner({
 
   const scenes = useSceneStore((state) => state.scenes);
   const activeSceneId = useSceneStore((state) => state.activeSceneId);
+  const viewingSceneId = useSceneStore((state) => state.viewingSceneId);
   const ephemeralTokenPositions = useSceneStore(
     (state) => state.ephemeralTokenPositions,
   );
   const remoteRulers = useSceneStore((state) => state.remoteRulers);
   const pings = useSceneStore((state) => state.pings);
+  const turnMovementSpentFeet = useSceneStore(
+    (state) => state.turnMovementSpentFeet,
+  );
+  const turnMovementTrails = useSceneStore(
+    (state) => state.turnMovementTrails,
+  );
   const activeTool = useSceneStore((state) => state.activeTool);
   const selectedTokenId = useSceneStore((state) => state.selectedTokenId);
   const distanceMode = useSceneStore((state) => state.distanceMode);
   const templateDraft = useSceneStore((state) => state.templateDraft);
+  const drawingDraft = useSceneStore((state) => state.drawingDraft);
   const fogBrushRadiusFeet = useSceneStore((state) => state.fogBrushRadiusFeet);
   const cameraFocusRequest = useSceneStore((state) => state.cameraFocusRequest);
 
   const setSelectedTokenId = useSceneStore((state) => state.setSelectedTokenId);
   const previewTokenDrag = useSceneStore((state) => state.previewTokenDrag);
   const commitTokenMove = useSceneStore((state) => state.commitTokenMove);
+  const resetTurnMovement = useSceneStore((state) => state.resetTurnMovement);
   const emitLocalRulerMove = useSceneStore((state) => state.emitLocalRulerMove);
   const sendMapPing = useSceneStore((state) => state.sendMapPing);
   const pruneExpiredPings = useSceneStore((state) => state.pruneExpiredPings);
@@ -239,6 +275,10 @@ export default function TacticalMapStageInner({
     (state) => state.applyGridCalibration3x3,
   );
   const appendFogOperation = useSceneStore((state) => state.appendFogOperation);
+  const undoFog = useSceneStore((state) => state.undoFog);
+  const redoFog = useSceneStore((state) => state.redoFog);
+  const addMapDrawing = useSceneStore((state) => state.addMapDrawing);
+  const removeMapDrawing = useSceneStore((state) => state.removeMapDrawing);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<Konva.Stage | null>(null);
@@ -280,10 +320,35 @@ export default function TacticalMapStageInner({
     tokenId: string;
     topLeftFeet: TacticalPointFeet;
   } | null>(null);
+  const [dragWaypointsFeet, setDragWaypointsFeet] = useState<
+    TacticalPointFeet[]
+  >([]);
+  const [drawingPreview, setDrawingPreview] =
+    useState<ActiveDrawingPreview>(null);
+  const [textInputDraft, setTextInputDraft] = useState<{
+    screenX: number;
+    screenY: number;
+    pointFeet: TacticalPointFeet;
+    value: string;
+  } | null>(null);
   const fonts = useCanvasFonts();
 
-  const activeScene =
-    scenes.find((s) => s.id === activeSceneId) ?? scenes[0] ?? null;
+  const activeScene = selectViewedScene(
+    scenes,
+    activeSceneId,
+    viewingSceneId,
+    viewerRole === "gm",
+  );
+
+  // Zera o rastro e o saldo de deslocamento quando muda o turno ou rodada
+  const turnKey = `${encounter.active}:${encounter.round}:${encounter.activeTurnIndex}`;
+  const prevTurnKeyRef = useRef<string>(turnKey);
+  useEffect(() => {
+    if (prevTurnKeyRef.current !== turnKey) {
+      prevTurnKeyRef.current = turnKey;
+      resetTurnMovement();
+    }
+  }, [turnKey, resetTurnMovement]);
 
   const characterMap = useMemo(() => {
     const map = new Map<string, (typeof characters)[number]>();
@@ -312,15 +377,56 @@ export default function TacticalMapStageInner({
     return () => observer.disconnect();
   }, []);
 
-  // Atalho Espaço para Pan
+  // Atalhos de teclado: Espaço (Pan), W/Backspace (Waypoints durante arraste) e Ctrl+Z/Y (Fog)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
         return;
       }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        if (viewerRole === "gm") {
+          e.preventDefault();
+          if (e.shiftKey) {
+            redoFog();
+          } else {
+            undoFog();
+          }
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        if (viewerRole === "gm") {
+          e.preventDefault();
+          redoFog();
+        }
+        return;
+      }
+
       if (e.code === "Space") {
         setSpacePressed(true);
+        return;
+      }
+
+      if (dragOrigin) {
+        if (e.code === "KeyW") {
+          e.preventDefault();
+          const currentPos =
+            ephemeralTokenPositions[dragOrigin.tokenId] ??
+            dragOrigin.topLeftFeet;
+          setDragWaypointsFeet((prev) => [...prev, currentPos]);
+        } else if (e.code === "Backspace") {
+          e.preventDefault();
+          setDragWaypointsFeet((prev) => prev.slice(0, -1));
+        }
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -334,7 +440,7 @@ export default function TacticalMapStageInner({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, []);
+  }, [dragOrigin, ephemeralTokenPositions, redoFog, undoFog, viewerRole]);
 
   // Carrega imagem WebP da cena quando `mapImageUrl` muda
   const mapSourceUrl = activeScene?.mapImageUrl ?? null;
@@ -533,6 +639,14 @@ export default function TacticalMapStageInner({
       return;
     }
 
+    // Botão direito durante o arraste de token -> fixa waypoint
+    if (e.evt.button === 2 && dragOrigin) {
+      const currentPos =
+        ephemeralTokenPositions[dragOrigin.tokenId] ?? dragOrigin.topLeftFeet;
+      setDragWaypointsFeet((prev) => [...prev, currentPos]);
+      return;
+    }
+
     // Botão direito ou ferramenta Régua -> Medição em tempo real
     if (e.evt.button === 2 || activeTool === "ruler") {
       setLocalRuler({ fromFeet: pointFeet, toFeet: pointFeet });
@@ -555,6 +669,42 @@ export default function TacticalMapStageInner({
     // Shift+Clique ou ferramenta Ping -> Ping imediato
     if (e.evt.shiftKey || activeTool === "ping") {
       sendMapPing(pointFeet);
+      return;
+    }
+
+    // Ferramentas de desenho livre (Mestre e Jogadores)
+    if (activeTool === "draw_freehand") {
+      setDrawingPreview({
+        kind: "freehand",
+        color: drawingDraft.color,
+        strokeWidthPx: drawingDraft.strokeWidthPx,
+        pointsFeet: [pointFeet.xFeet, pointFeet.yFeet],
+      });
+      return;
+    }
+
+    if (activeTool === "draw_arrow") {
+      setDrawingPreview({
+        kind: "arrow",
+        color: drawingDraft.color,
+        strokeWidthPx: drawingDraft.strokeWidthPx,
+        fromFeet: pointFeet,
+        toFeet: pointFeet,
+      });
+      return;
+    }
+
+    if (activeTool === "draw_text") {
+      setTextInputDraft({
+        screenX: pointer.x,
+        screenY: pointer.y,
+        pointFeet,
+        value: "",
+      });
+      return;
+    }
+
+    if (activeTool === "draw_eraser") {
       return;
     }
 
@@ -643,6 +793,30 @@ export default function TacticalMapStageInner({
       setBrushPointsFeet((prev) =>
         prev ? [...prev, pointFeet.xFeet, pointFeet.yFeet] : null,
       );
+      return;
+    }
+
+    if (drawingPreview) {
+      if (drawingPreview.kind === "freehand") {
+        setDrawingPreview((prev) =>
+          prev && prev.kind === "freehand"
+            ? {
+                ...prev,
+                pointsFeet: [
+                  ...prev.pointsFeet,
+                  pointFeet.xFeet,
+                  pointFeet.yFeet,
+                ],
+              }
+            : prev,
+        );
+      } else {
+        setDrawingPreview((prev) =>
+          prev && prev.kind === "arrow"
+            ? { ...prev, toFeet: pointFeet }
+            : prev,
+        );
+      }
     }
   };
 
@@ -708,6 +882,37 @@ export default function TacticalMapStageInner({
           pointsFeet: stroke.length === 2 ? [...stroke, ...stroke] : stroke,
           radiusFeet: fogBrushRadiusFeet,
         });
+      }
+      return;
+    }
+
+    if (drawingPreview) {
+      const finished = drawingPreview;
+      setDrawingPreview(null);
+      if (finished.kind === "freehand" && finished.pointsFeet.length >= 4) {
+        // Limita a 250 pares (500 coords) de forma uniforme para respeitar validação da RPC
+        const clamped = downsampleFlatPoints(finished.pointsFeet, 250);
+        addMapDrawing({
+          kind: "freehand",
+          color: finished.color,
+          strokeWidthPx: finished.strokeWidthPx,
+          pointsFeet: clamped,
+        });
+      } else if (finished.kind === "arrow") {
+        const dist = measureTacticalDistanceFeet(
+          finished.fromFeet,
+          finished.toFeet,
+          "euclidean",
+        ).distanceFeet;
+        if (dist >= 1) {
+          addMapDrawing({
+            kind: "arrow",
+            color: finished.color,
+            strokeWidthPx: finished.strokeWidthPx,
+            fromFeet: finished.fromFeet,
+            toFeet: finished.toFeet,
+          });
+        }
       }
     }
   };
@@ -1086,111 +1291,21 @@ export default function TacticalMapStageInner({
               "#e8d9b4",
             )}
 
-          {/* Prévia de movimento: distância arrastada e deslocamento restante */}
-          {(() => {
-            if (!dragOrigin) {
-              return null;
-            }
-            const draggedTok = tokensList.find(
-              (t) => t.id === dragOrigin.tokenId,
-            );
-            if (!draggedTok) {
-              return null;
-            }
-            const currentTopLeft =
-              ephemeralTokenPositions[draggedTok.id] ?? draggedTok.position;
-            const fromCenter = getTokenCenterFeet(
-              dragOrigin.topLeftFeet,
-              draggedTok.sizeFeet,
-            );
-            const toCenter = getTokenCenterFeet(
-              currentTopLeft,
-              draggedTok.sizeFeet,
-            );
-            const moved = measureTacticalDistanceFeet(
-              fromCenter,
-              toCenter,
-              distanceMode,
-            );
-            if (moved.distanceFeet <= 0) {
-              return null;
-            }
-            const linked = draggedTok.characterId
-              ? characterMap.get(draggedTok.characterId)
-              : undefined;
-            const speedFeet = linked
-              ? getEffectiveSpeedFeet(
-                  linked.sheet.speedFeet,
-                  linked.sheet.exhaustion,
-                )
-              : null;
-            const exceeds =
-              speedFeet !== null && moved.distanceFeet > speedFeet;
-            const tone = exceeds ? "#e0806b" : "#e8d9b4";
-            const label =
-              speedFeet === null
-                ? formatDistance(moved.distanceFeet, distanceUnit)
-                : exceeds
-                  ? `${formatDistance(moved.distanceFeet, distanceUnit)} · excede ${formatDistance(moved.distanceFeet - speedFeet, distanceUnit)}`
-                  : `${formatDistance(moved.distanceFeet, distanceUnit)} · restam ${formatDistance(speedFeet - moved.distanceFeet, distanceUnit)}`;
-            const fromPx = feetToCanvasPx(fromCenter, grid);
-            const toPx = feetToCanvasPx(toCenter, grid);
-            const ghostRadius = Math.max(
-              12,
-              feetDistanceToCanvasPx(draggedTok.sizeFeet, grid.gridSizePx) / 2 -
-                3,
-            );
-            const labelW = Math.max(120, label.length * 7 + 20);
-            return (
-              <Group listening={false}>
-                <Circle
-                  x={fromPx.x}
-                  y={fromPx.y}
-                  radius={ghostRadius}
-                  stroke={tone}
-                  strokeWidth={2}
-                  dash={[5, 4]}
-                  opacity={0.7}
-                />
-                <Line
-                  points={[fromPx.x, fromPx.y, toPx.x, toPx.y]}
-                  stroke={INK}
-                  strokeWidth={5}
-                  opacity={0.5}
-                />
-                <Line
-                  points={[fromPx.x, fromPx.y, toPx.x, toPx.y]}
-                  stroke={tone}
-                  strokeWidth={2.5}
-                  dash={[10, 6]}
-                />
-                <Rect
-                  x={toPx.x - labelW / 2}
-                  y={toPx.y - ghostRadius - 34}
-                  width={labelW}
-                  height={24}
-                  cornerRadius={3}
-                  fill={exceeds ? "#3a1d16" : PARCHMENT}
-                  stroke={exceeds ? "#e0806b" : undefined}
-                  strokeWidth={exceeds ? 1 : 0}
-                  shadowColor="#000000"
-                  shadowBlur={8}
-                  shadowOpacity={0.6}
-                />
-                <Text
-                  x={toPx.x - labelW / 2}
-                  y={toPx.y - ghostRadius - 28}
-                  width={labelW}
-                  align="center"
-                  text={label}
-                  fontSize={13}
-                  fontFamily={fonts.sans}
-                  fontStyle="bold"
-                  fill={exceeds ? "#f6d0c5" : "#1a1410"}
-                />
-              </Group>
-            );
-          })()}
+          {/* Prévia de movimento: rastro do turno, waypoints e orçamento de deslocamento */}
+          <MovementTrailLayer
+            tokens={tokensList}
+            characterMap={characterMap}
+            ephemeralTokenPositions={ephemeralTokenPositions}
+            turnMovementSpentFeet={turnMovementSpentFeet}
+            turnMovementTrails={turnMovementTrails}
+            dragOrigin={dragOrigin}
+            dragWaypointsFeet={dragWaypointsFeet}
+            grid={grid}
+            distanceMode={distanceMode}
+            distanceUnit={distanceUnit}
+            fontFamily={fonts.sans}
+            viewerRole={viewerRole}
+          />
 
           {pings.map((ping) => {
             const elapsed = Math.max(0, animNow - ping.createdAt);
@@ -1233,8 +1348,18 @@ export default function TacticalMapStageInner({
           })}
         </Layer>
 
-        {/* CAMADA 4: Tokens Conectados às Fichas */}
-        <Layer>
+        {/* CAMADA 4: Desenhos Livres e Anotações (abaixo da Fog of War) */}
+        <MapDrawingsLayer
+          drawings={activeScene.tokensState.drawings ?? []}
+          grid={grid}
+          activeTool={activeTool}
+          preview={drawingPreview}
+          fontFamily={fonts.sans}
+          onEraseDrawing={removeMapDrawing}
+        />
+
+        {/* CAMADA 5: Tokens Conectados às Fichas */}
+        <Layer listening={activeTool === "select" || activeTool === "template"}>
           {tokensList.map((tok) => {
             if (tok.hiddenFromPlayers && viewerRole !== "gm") {
               return null;
@@ -1330,6 +1455,7 @@ export default function TacticalMapStageInner({
                 }}
                 onDragStart={() => {
                   setDragOrigin({ tokenId: tok.id, topLeftFeet: tok.position });
+                  setDragWaypointsFeet([]);
                 }}
                 onDragMove={(ev) => {
                   const rawFeet = canvasPxToFeet(
@@ -1350,244 +1476,314 @@ export default function TacticalMapStageInner({
                     { x: ev.target.x(), y: ev.target.y() },
                     grid,
                   );
-                  commitTokenMove(tok.id, rawFeet, Boolean(ev.evt.altKey));
+                  commitTokenMove(
+                    tok.id,
+                    rawFeet,
+                    Boolean(ev.evt.altKey),
+                    dragWaypointsFeet,
+                  );
                   setDragOrigin(null);
+                  setDragWaypointsFeet([]);
                 }}
               >
-                {/* Brilho dourado de Turno Ativo */}
-                {isActiveTurn && (
-                  <Circle
-                    x={sizePx / 2}
-                    y={sizePx / 2}
-                    radius={radiusPx + 6}
-                    fill="rgba(226, 192, 122, 0.14)"
-                    stroke={GOLD}
-                    strokeWidth={3}
-                    shadowColor={GOLD}
-                    shadowBlur={18}
-                    shadowOpacity={0.9}
-                    listening={false}
-                  />
-                )}
+                {(() => {
+                  const elevationFeet = tok.elevationFeet ?? 0;
+                  const isFlying = elevationFeet > 0;
+                  return (
+                    <TokenElevationRig
+                      tokenId={tok.id}
+                      elevationFeet={elevationFeet}
+                      sizePx={sizePx}
+                      radiusPx={radiusPx}
+                      floatingChildren={
+                        <>
+                          {/* Brilho dourado de Turno Ativo */}
+                          {isActiveTurn && (
+                            <Circle
+                              x={sizePx / 2}
+                              y={sizePx / 2}
+                              radius={radiusPx + 6}
+                              fill="rgba(226, 192, 122, 0.14)"
+                              stroke={GOLD}
+                              strokeWidth={3}
+                              shadowColor={GOLD}
+                              shadowBlur={18}
+                              shadowOpacity={0.9}
+                              listening={false}
+                            />
+                          )}
 
-                {/* Anel de seleção */}
-                {isSelected && (
-                  <Circle
-                    x={sizePx / 2}
-                    y={sizePx / 2}
-                    radius={radiusPx + (isActiveTurn ? 10 : 5)}
-                    stroke={PARCHMENT}
-                    strokeWidth={2}
-                    listening={false}
-                  />
-                )}
+                          {/* Anel de seleção */}
+                          {isSelected && (
+                            <Circle
+                              x={sizePx / 2}
+                              y={sizePx / 2}
+                              radius={radiusPx + (isActiveTurn ? 10 : 5)}
+                              stroke={PARCHMENT}
+                              strokeWidth={2}
+                              listening={false}
+                            />
+                          )}
 
-                {/* Disco do token com sombra e borda escura */}
-                <Circle
-                  x={sizePx / 2}
-                  y={sizePx / 2}
-                  radius={radiusPx}
-                  fill={discColor}
-                  stroke={INK}
-                  strokeWidth={4}
-                  shadowColor="#000000"
-                  shadowBlur={10}
-                  shadowOffsetY={2}
-                  shadowOpacity={0.75}
-                />
+                          {/* Disco do token (em voo, a sombra real é projetada no solo pelo rig) */}
+                          <Circle
+                            x={sizePx / 2}
+                            y={sizePx / 2}
+                            radius={radiusPx}
+                            fill={discColor}
+                            stroke={INK}
+                            strokeWidth={4}
+                            shadowColor="#000000"
+                            shadowBlur={isFlying ? 6 : 10}
+                            shadowOffsetY={isFlying ? 0 : 2}
+                            shadowOpacity={isFlying ? 0.25 : 0.75}
+                          />
 
-                {avatarImg ? (
-                  <KonvaImage
-                    image={avatarImg}
-                    x={sizePx / 2 - radiusPx + 3}
-                    y={sizePx / 2 - radiusPx + 3}
-                    width={(radiusPx - 3) * 2}
-                    height={(radiusPx - 3) * 2}
-                    cornerRadius={radiusPx}
-                    listening={false}
-                  />
-                ) : (
-                  <Text
-                    x={0}
-                    y={sizePx / 2 - initialsFontSize / 2 + 1}
-                    width={sizePx}
-                    align="center"
-                    text={initialsOf(name)}
-                    fontSize={initialsFontSize}
-                    fontFamily={fonts.display}
-                    fontStyle="bold"
-                    fill={PARCHMENT}
-                    shadowColor="#000000"
-                    shadowBlur={3}
-                    listening={false}
-                  />
-                )}
+                          {avatarImg ? (
+                            <KonvaImage
+                              image={avatarImg}
+                              x={sizePx / 2 - radiusPx + 3}
+                              y={sizePx / 2 - radiusPx + 3}
+                              width={(radiusPx - 3) * 2}
+                              height={(radiusPx - 3) * 2}
+                              cornerRadius={radiusPx}
+                              listening={false}
+                            />
+                          ) : (
+                            <Text
+                              x={0}
+                              y={sizePx / 2 - initialsFontSize / 2 + 1}
+                              width={sizePx}
+                              align="center"
+                              text={initialsOf(name)}
+                              fontSize={initialsFontSize}
+                              fontFamily={fonts.display}
+                              fontStyle="bold"
+                              fill={PARCHMENT}
+                              shadowColor="#000000"
+                              shadowBlur={3}
+                              listening={false}
+                            />
+                          )}
 
-                {/* Moldura por disposição (tracejada quando oculto) */}
-                <Circle
-                  x={sizePx / 2}
-                  y={sizePx / 2}
-                  radius={radiusPx - 1}
-                  stroke={frameColor}
-                  strokeWidth={3}
-                  dash={tok.hiddenFromPlayers ? [5, 4] : undefined}
-                  listening={false}
-                />
+                          {/* Moldura por disposição (tracejada quando oculto) */}
+                          <Circle
+                            x={sizePx / 2}
+                            y={sizePx / 2}
+                            radius={radiusPx - 1}
+                            stroke={frameColor}
+                            strokeWidth={3}
+                            dash={tok.hiddenFromPlayers ? [5, 4] : undefined}
+                            listening={false}
+                          />
 
-                {/* Caído (0 PV) */}
-                {isDown && (
-                  <Group listening={false}>
-                    <Circle
-                      x={sizePx / 2}
-                      y={sizePx / 2}
-                      radius={radiusPx}
-                      fill="rgba(10, 8, 6, 0.6)"
-                    />
-                    <Line
-                      points={[
-                        sizePx * 0.3,
-                        sizePx * 0.3,
-                        sizePx * 0.7,
-                        sizePx * 0.7,
-                      ]}
-                      stroke="#c2412d"
-                      strokeWidth={3}
-                      lineCap="round"
-                    />
-                    <Line
-                      points={[
-                        sizePx * 0.7,
-                        sizePx * 0.3,
-                        sizePx * 0.3,
-                        sizePx * 0.7,
-                      ]}
-                      stroke="#c2412d"
-                      strokeWidth={3}
-                      lineCap="round"
-                    />
-                  </Group>
-                )}
+                          {/* Caído (0 PV) */}
+                          {isDown && (
+                            <Group listening={false}>
+                              <Circle
+                                x={sizePx / 2}
+                                y={sizePx / 2}
+                                radius={radiusPx}
+                                fill="rgba(10, 8, 6, 0.6)"
+                              />
+                              <Line
+                                points={[
+                                  sizePx * 0.3,
+                                  sizePx * 0.3,
+                                  sizePx * 0.7,
+                                  sizePx * 0.7,
+                                ]}
+                                stroke="#c2412d"
+                                strokeWidth={3}
+                                lineCap="round"
+                              />
+                              <Line
+                                points={[
+                                  sizePx * 0.7,
+                                  sizePx * 0.3,
+                                  sizePx * 0.3,
+                                  sizePx * 0.7,
+                                ]}
+                                stroke="#c2412d"
+                                strokeWidth={3}
+                                lineCap="round"
+                              />
+                            </Group>
+                          )}
 
-                {/* Barra de PV sob o token (inimigos: só o Mestre vê) */}
-                {showHpBar && (
-                  <Group listening={false}>
-                    <Rect
-                      x={sizePx * 0.12}
-                      y={sizePx + 1}
-                      width={sizePx * 0.76}
-                      height={5}
-                      cornerRadius={1}
-                      fill="#2b1712"
-                      stroke={INK}
-                      strokeWidth={1}
-                    />
-                    <Rect
-                      x={sizePx * 0.12}
-                      y={sizePx + 1}
-                      width={Math.max(0, sizePx * 0.76 * hpRatio)}
-                      height={5}
-                      cornerRadius={1}
-                      fill={
-                        hpRatio > 0.5
-                          ? "#7aa64e"
-                          : hpRatio > 0.25
-                            ? "#c9902e"
-                            : "#c2412d"
+                          {/* Concentração: medalhão dourado no canto superior direito */}
+                          {isConcentrating && (
+                            <Group x={sizePx - 6} y={6} listening={false}>
+                              <Circle
+                                radius={8}
+                                fill={INK}
+                                stroke={GOLD}
+                                strokeWidth={1.5}
+                              />
+                              <Circle
+                                radius={3.5}
+                                stroke={GOLD}
+                                strokeWidth={1.5}
+                              />
+                            </Group>
+                          )}
+
+                          {/* Exaustão */}
+                          {exhaustion > 0 && (
+                            <Group x={0} y={0} listening={false}>
+                              <Rect
+                                width={20}
+                                height={13}
+                                cornerRadius={2}
+                                fill="#862c21"
+                                stroke={INK}
+                                strokeWidth={1}
+                              />
+                              <Text
+                                y={2}
+                                width={20}
+                                align="center"
+                                text={`E${exhaustion}`}
+                                fontSize={9}
+                                fontFamily={fonts.sans}
+                                fontStyle="bold"
+                                fill="#fff1ec"
+                              />
+                            </Group>
+                          )}
+
+                          {/* Condições D&D 5.5e (até 3) */}
+                          {activeConditions.slice(0, 3).map((cond, cIdx) => {
+                            const meta = CONDITIONS_55E[cond.key];
+                            return (
+                              <Group
+                                key={cond.key}
+                                x={cIdx * 20}
+                                y={sizePx - 13}
+                                listening={false}
+                              >
+                                <Rect
+                                  width={19}
+                                  height={12}
+                                  cornerRadius={2}
+                                  fill={meta.color}
+                                  stroke={INK}
+                                  strokeWidth={1}
+                                />
+                                <Text
+                                  y={2}
+                                  width={19}
+                                  align="center"
+                                  text={meta.shortBadge}
+                                  fontSize={8}
+                                  fontFamily={fonts.sans}
+                                  fontStyle="bold"
+                                  fill={INK}
+                                />
+                              </Group>
+                            );
+                          })}
+
+                          {/* Badge de Elevação 3D (quando diferente de 0) */}
+                          {elevationFeet !== 0 &&
+                            (() => {
+                              const elevLabel = `${elevationFeet > 0 ? "↑" : "↓"}${formatDistance(Math.abs(elevationFeet), distanceUnit)}`;
+                              const pillW = Math.max(
+                                38,
+                                elevLabel.length * 6.2 + 8,
+                              );
+                              return (
+                                <Group
+                                  x={sizePx / 2 - pillW / 2}
+                                  y={-14}
+                                  listening={false}
+                                >
+                                  <Rect
+                                    width={pillW}
+                                    height={13}
+                                    cornerRadius={3}
+                                    fill="#111b2a"
+                                    stroke="#7fb0ff"
+                                    strokeWidth={1}
+                                  />
+                                  <Text
+                                    y={2}
+                                    width={pillW}
+                                    align="center"
+                                    text={elevLabel}
+                                    fontSize={8.5}
+                                    fontFamily={fonts.sans}
+                                    fontStyle="bold"
+                                    fill="#dbe9ff"
+                                  />
+                                </Group>
+                              );
+                            })()}
+                        </>
+                      }
+                      groundChildren={
+                        <>
+                          {/* Barra de PV sob o token (inimigos: só o Mestre vê) */}
+                          {showHpBar && (
+                            <Group listening={false}>
+                              <Rect
+                                x={sizePx * 0.12}
+                                y={sizePx + 1}
+                                width={sizePx * 0.76}
+                                height={5}
+                                cornerRadius={1}
+                                fill="#2b1712"
+                                stroke={INK}
+                                strokeWidth={1}
+                              />
+                              <Rect
+                                x={sizePx * 0.12}
+                                y={sizePx + 1}
+                                width={Math.max(0, sizePx * 0.76 * hpRatio)}
+                                height={5}
+                                cornerRadius={1}
+                                fill={
+                                  hpRatio > 0.5
+                                    ? "#7aa64e"
+                                    : hpRatio > 0.25
+                                      ? "#c9902e"
+                                      : "#c2412d"
+                                }
+                              />
+                              {hpTemp > 0 && (
+                                <Circle
+                                  x={sizePx * 0.88 + 4}
+                                  y={sizePx + 3.5}
+                                  radius={3.5}
+                                  fill="#7fb0ff"
+                                  stroke={INK}
+                                  strokeWidth={1}
+                                />
+                              )}
+                            </Group>
+                          )}
+
+                          {/* Placa de Nome */}
+                          <Text
+                            x={-30}
+                            y={sizePx + (showHpBar ? 9 : 4)}
+                            width={sizePx + 60}
+                            align="center"
+                            text={name}
+                            fontSize={11}
+                            fontFamily={fonts.sans}
+                            fontStyle="bold"
+                            fill={isActiveTurn ? "#f3dca6" : PARCHMENT}
+                            shadowColor="#000000"
+                            shadowBlur={4}
+                            shadowOpacity={1}
+                            listening={false}
+                          />
+                        </>
                       }
                     />
-                    {hpTemp > 0 && (
-                      <Circle
-                        x={sizePx * 0.88 + 4}
-                        y={sizePx + 3.5}
-                        radius={3.5}
-                        fill="#7fb0ff"
-                        stroke={INK}
-                        strokeWidth={1}
-                      />
-                    )}
-                  </Group>
-                )}
-
-                {/* Concentração: medalhão dourado no canto superior direito */}
-                {isConcentrating && (
-                  <Group x={sizePx - 6} y={6} listening={false}>
-                    <Circle radius={8} fill={INK} stroke={GOLD} strokeWidth={1.5} />
-                    <Circle radius={3.5} stroke={GOLD} strokeWidth={1.5} />
-                  </Group>
-                )}
-
-                {/* Exaustão */}
-                {exhaustion > 0 && (
-                  <Group x={0} y={0} listening={false}>
-                    <Rect
-                      width={20}
-                      height={13}
-                      cornerRadius={2}
-                      fill="#862c21"
-                      stroke={INK}
-                      strokeWidth={1}
-                    />
-                    <Text
-                      y={2}
-                      width={20}
-                      align="center"
-                      text={`E${exhaustion}`}
-                      fontSize={9}
-                      fontFamily={fonts.sans}
-                      fontStyle="bold"
-                      fill="#fff1ec"
-                    />
-                  </Group>
-                )}
-
-                {/* Condições D&D 5.5e (até 3) */}
-                {activeConditions.slice(0, 3).map((cond, cIdx) => {
-                  const meta = CONDITIONS_55E[cond.key];
-                  return (
-                    <Group
-                      key={cond.key}
-                      x={cIdx * 20}
-                      y={sizePx - 13}
-                      listening={false}
-                    >
-                      <Rect
-                        width={19}
-                        height={12}
-                        cornerRadius={2}
-                        fill={meta.color}
-                        stroke={INK}
-                        strokeWidth={1}
-                      />
-                      <Text
-                        y={2}
-                        width={19}
-                        align="center"
-                        text={meta.shortBadge}
-                        fontSize={8}
-                        fontFamily={fonts.sans}
-                        fontStyle="bold"
-                        fill={INK}
-                      />
-                    </Group>
                   );
-                })}
-
-                {/* Placa de Nome */}
-                <Text
-                  x={-30}
-                  y={sizePx + (showHpBar ? 9 : 4)}
-                  width={sizePx + 60}
-                  align="center"
-                  text={name}
-                  fontSize={11}
-                  fontFamily={fonts.sans}
-                  fontStyle="bold"
-                  fill={isActiveTurn ? "#f3dca6" : PARCHMENT}
-                  shadowColor="#000000"
-                  shadowBlur={4}
-                  shadowOpacity={1}
-                  listening={false}
-                />
+                })()}
               </Group>
             );
           })}
@@ -1804,6 +2000,57 @@ export default function TacticalMapStageInner({
         </Layer>
       </Stage>
 
+      <ScenePreviewBanner />
+
+      {/* Campo inline para ferramenta de Texto livre no mapa */}
+      {textInputDraft && (
+        <form
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            const trimmed = textInputDraft.value.trim();
+            if (trimmed) {
+              addMapDrawing({
+                kind: "text",
+                color: drawingDraft.color,
+                positionFeet: textInputDraft.pointFeet,
+                text: trimmed,
+                fontSizePx: 14 + drawingDraft.strokeWidthPx,
+              });
+            }
+            setTextInputDraft(null);
+          }}
+          style={{
+            left: Math.min(Math.max(12, textInputDraft.screenX), viewport.width - 210),
+            top: Math.min(Math.max(12, textInputDraft.screenY - 16), viewport.height - 44),
+          }}
+          className="frame pointer-events-auto absolute z-40 flex items-center gap-1 border-amber-400/60 p-1.5"
+        >
+          <input
+            type="text"
+            autoFocus
+            maxLength={120}
+            value={textInputDraft.value}
+            onChange={(ev) =>
+              setTextInputDraft((prev) =>
+                prev ? { ...prev, value: ev.target.value } : null,
+              )
+            }
+            onKeyDown={(ev) => {
+              if (ev.key === "Escape") {
+                setTextInputDraft(null);
+              }
+            }}
+            placeholder="Rótulo no mapa..."
+            className="w-40 bg-transparent px-1.5 py-0.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            className="cursor-pointer rounded bg-amber-500 px-2 py-0.5 text-[11px] font-bold text-slate-950"
+          >
+            OK
+          </button>
+        </form>
+      )}
     </div>
   );
 }

@@ -153,6 +153,25 @@ function scene(): TacticalScene {
         token("tok-goblin", { hiddenFromPlayers: true }),
       ],
       templates: [],
+      drawings: [
+        {
+          id: "draw-player",
+          kind: "arrow",
+          color: "#f59e0b",
+          strokeWidthPx: 3,
+          fromFeet: { xFeet: 0, yFeet: 0 },
+          toFeet: { xFeet: 10, yFeet: 10 },
+          authorMemberId: "m-player",
+        },
+        {
+          id: "draw-gm",
+          kind: "text",
+          color: "#ece3d0",
+          positionFeet: { xFeet: 15, yFeet: 15 },
+          text: "Segredo",
+          authorMemberId: "m-gm",
+        },
+      ],
     },
   };
 }
@@ -232,7 +251,10 @@ function setup(role: MemberRole, activeTurnIndex = 0) {
     campaignId: CAMPAIGN_ID,
     scenes: [scene()],
     activeSceneId: SCENE_ID,
+    viewingSceneId: null,
     ephemeralTokenPositions: {},
+    fogUndoStacks: {},
+    fogRedoStacks: {},
   });
   useCombatStore.setState({
     campaignId: CAMPAIGN_ID,
@@ -457,6 +479,78 @@ describe("Supabase · Jogador", () => {
     );
     // O log local só muda quando o servidor responde
     expect(useRoomStore.getState().logs[0]?.payload.rollResult).toBe(roll);
+  });
+
+  it("altera elevação apenas do próprio token pela RPC player_scene_op", () => {
+    useSceneStore.getState().setTokenElevation("tok-lyra", 20);
+    expect(remote.playerSceneOpRemote).toHaveBeenCalledWith(SCENE_ID, {
+      kind: "set_token_elevation",
+      tokenId: "tok-lyra",
+      elevationFeet: 20,
+    });
+    expect(remote.saveGmSceneRemote).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    useSceneStore.getState().setTokenElevation("tok-ogro", 20);
+    useSceneStore.getState().setTokenElevation("tok-thorin", 20);
+    expect(remote.playerSceneOpRemote).not.toHaveBeenCalled();
+    expect(lastNotice()).toBeDefined();
+  });
+
+  it("adiciona e remove apenas os próprios desenhos pela RPC player_scene_op", () => {
+    useSceneStore.getState().addMapDrawing({
+      kind: "arrow",
+      color: "#f59e0b",
+      strokeWidthPx: 3,
+      fromFeet: { xFeet: 5, yFeet: 5 },
+      toFeet: { xFeet: 20, yFeet: 5 },
+    });
+    expect(remote.playerSceneOpRemote).toHaveBeenCalledWith(
+      SCENE_ID,
+      expect.objectContaining({
+        kind: "add_drawing",
+        drawing: expect.objectContaining({
+          kind: "arrow",
+          authorMemberId: "m-player",
+        }),
+      }),
+    );
+    expect(remote.saveGmSceneRemote).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    useSceneStore.getState().removeMapDrawing("draw-player");
+    expect(remote.playerSceneOpRemote).toHaveBeenCalledWith(SCENE_ID, {
+      kind: "remove_own_drawing",
+      drawingId: "draw-player",
+    });
+
+    vi.clearAllMocks();
+    useSceneStore.getState().removeMapDrawing("draw-gm");
+    useSceneStore.getState().clearMapDrawings();
+    expect(remote.playerSceneOpRemote).not.toHaveBeenCalled();
+    expect(remote.saveGmSceneRemote).not.toHaveBeenCalled();
+    expect(lastNotice()).toBeDefined();
+  });
+
+  it("não entra em prévia de cena nem usa undo/redo da névoa", () => {
+    const second: TacticalScene = { ...scene(), id: "scene-2", name: "Torre" };
+    useSceneStore.setState((state) => ({
+      scenes: [...state.scenes, second],
+      fogUndoStacks: {
+        [SCENE_ID]: [{ enabled: true, revealedCells: [] }],
+      },
+      fogRedoStacks: {
+        [SCENE_ID]: [{ enabled: false, revealedCells: [] }],
+      },
+    }));
+
+    useSceneStore.getState().previewScene("scene-2");
+    useSceneStore.getState().undoFog();
+    useSceneStore.getState().redoFog();
+
+    expect(useSceneStore.getState().viewingSceneId).toBeNull();
+    expect(remote.saveGmSceneRemote).not.toHaveBeenCalled();
+    expect(lastNotice()).toBe(GM_ONLY_DENIED_MESSAGE);
   });
 });
 

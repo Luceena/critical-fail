@@ -9,20 +9,26 @@ import {
   useState,
 } from "react";
 import {
+  ArrowUpRight,
   Check,
   CloudFog,
+  Eraser,
   Grid3x3,
   Hand,
   ImagePlus,
   Keyboard,
   Layers,
   MousePointer,
+  PenTool,
   Plus,
   Radio,
+  Redo2,
   Ruler,
   Shapes,
   Swords,
   Trash2,
+  Type,
+  Undo2,
   UserPlus,
   WandSparkles,
   X,
@@ -31,6 +37,7 @@ import { formatDistance, type AreaShapeKind } from "@/engine";
 import { uploadCompressedWebPAsset } from "@/lib/media";
 import { cn } from "@/lib/utils";
 import {
+  selectViewedScene,
   useCombatStore,
   usePreferencesStore,
   useRoomStore,
@@ -125,9 +132,13 @@ export function TacticalMapToolbar({
 
   const scenes = useSceneStore((state) => state.scenes);
   const activeSceneId = useSceneStore((state) => state.activeSceneId);
+  const viewingSceneId = useSceneStore((state) => state.viewingSceneId);
   const activeTool = useSceneStore((state) => state.activeTool);
   const distanceMode = useSceneStore((state) => state.distanceMode);
   const templateDraft = useSceneStore((state) => state.templateDraft);
+  const drawingDraft = useSceneStore((state) => state.drawingDraft);
+  const fogUndoStacks = useSceneStore((state) => state.fogUndoStacks);
+  const fogRedoStacks = useSceneStore((state) => state.fogRedoStacks);
   const pendingSpellAreaPrompt = useSceneStore(
     (state) => state.pendingSpellAreaPrompt,
   );
@@ -137,12 +148,14 @@ export function TacticalMapToolbar({
   const setSelectedTokenId = useSceneStore((state) => state.setSelectedTokenId);
   const setDistanceMode = useSceneStore((state) => state.setDistanceMode);
   const setTemplateDraft = useSceneStore((state) => state.setTemplateDraft);
+  const setDrawingDraft = useSceneStore((state) => state.setDrawingDraft);
   const cancelSpellAreaPrompt = useSceneStore(
     (state) => state.cancelSpellAreaPrompt,
   );
   const setFogBrushRadiusFeet = useSceneStore(
     (state) => state.setFogBrushRadiusFeet,
   );
+  const previewScene = useSceneStore((state) => state.previewScene);
   const activateScene = useSceneStore((state) => state.activateScene);
   const createScene = useSceneStore((state) => state.createScene);
   const deleteScene = useSceneStore((state) => state.deleteScene);
@@ -156,12 +169,15 @@ export function TacticalMapToolbar({
   );
   const addCustomToken = useSceneStore((state) => state.addCustomToken);
   const removeAreaTemplate = useSceneStore((state) => state.removeAreaTemplate);
+  const clearMapDrawings = useSceneStore((state) => state.clearMapDrawings);
   const setFogEnabled = useSceneStore((state) => state.setFogEnabled);
   const coverAllFog = useSceneStore((state) => state.coverAllFog);
   const revealAllFog = useSceneStore((state) => state.revealAllFog);
+  const undoFog = useSceneStore((state) => state.undoFog);
+  const redoFog = useSceneStore((state) => state.redoFog);
 
   const [openPopover, setOpenPopover] = useState<
-    "scenes" | "grid" | "tokens" | "fog" | "templates" | "help" | null
+    "scenes" | "grid" | "tokens" | "fog" | "templates" | "draw" | "help" | null
   >(null);
   const [uploadingMap, setUploadingMap] = useState(false);
   const [newSceneName, setNewSceneName] = useState("");
@@ -178,12 +194,21 @@ export function TacticalMapToolbar({
 
   const mapInputRef = useRef<HTMLInputElement | null>(null);
 
-  const activeScene =
-    scenes.find((s) => s.id === activeSceneId) ?? scenes[0] ?? null;
-
+  const activeScene = selectViewedScene(
+    scenes,
+    activeSceneId,
+    viewingSceneId,
+    isGm,
+  );
+  const canUndoFog = Boolean(
+    activeScene && (fogUndoStacks[activeScene.id]?.length ?? 0) > 0,
+  );
+  const canRedoFog = Boolean(
+    activeScene && (fogRedoStacks[activeScene.id]?.length ?? 0) > 0,
+  );
 
   const toggleMenu = (
-    menu: "scenes" | "grid" | "tokens" | "fog" | "templates" | "help",
+    menu: "scenes" | "grid" | "tokens" | "fog" | "templates" | "draw" | "help",
   ) => {
     setOpenPopover((prev) => (prev === menu ? null : menu));
   };
@@ -240,7 +265,7 @@ export function TacticalMapToolbar({
     }
   };
 
-  type PopoverKey = "scenes" | "grid" | "tokens" | "fog" | "templates" | "help";
+  type PopoverKey = "scenes" | "grid" | "tokens" | "fog" | "templates" | "draw" | "help";
 
   const baseTools: ReadonlyArray<{
     id: MapTool;
@@ -298,6 +323,13 @@ export function TacticalMapToolbar({
           setActiveTool("template");
           setOpenPopover((prev) => (prev === "templates" ? null : "templates"));
           break;
+        case "d":
+          e.preventDefault();
+          if (!activeTool.startsWith("draw_")) {
+            setActiveTool("draw_freehand");
+          }
+          setOpenPopover((prev) => (prev === "draw" ? null : "draw"));
+          break;
         case "t":
           menu("tokens");
           break;
@@ -349,6 +381,20 @@ export function TacticalMapToolbar({
             </RailButton>
           );
         })}
+
+        <RailButton
+          label="Desenhar no mapa"
+          shortcut="D"
+          pressed={activeTool.startsWith("draw_") || openPopover === "draw"}
+          onClick={() => {
+            if (!activeTool.startsWith("draw_")) {
+              setActiveTool("draw_freehand");
+            }
+            toggleMenu("draw");
+          }}
+        >
+          <PenTool className="h-5 w-5" aria-hidden="true" />
+        </RailButton>
 
         <RailButton
           label="Áreas de magia"
@@ -805,26 +851,147 @@ export function TacticalMapToolbar({
           </div>
         )}
 
+        {/* POPOVER: Desenho Livre & Anotações */}
+        {openPopover === "draw" && activeScene && (
+          <div className="pointer-events-auto flex flex-wrap items-center gap-2 frame p-3.5 text-xs">
+            {(
+              [
+                { id: "draw_freehand", label: "Caneta", icon: PenTool },
+                { id: "draw_arrow", label: "Seta", icon: ArrowUpRight },
+                { id: "draw_text", label: "Texto", icon: Type },
+                { id: "draw_eraser", label: "Borracha", icon: Eraser },
+              ] as const
+            ).map((dtool) => {
+              const Icon = dtool.icon;
+              return (
+                <button
+                  key={dtool.id}
+                  type="button"
+                  onClick={() => setActiveTool(dtool.id)}
+                  className={cn(
+                    "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-semibold",
+                    activeTool === dtool.id
+                      ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                      : "border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800",
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  {dtool.label}
+                </button>
+              );
+            })}
+
+            <span className="mx-1 h-4 w-px bg-slate-800" />
+
+            <div className="flex items-center gap-1" aria-label="Cor do desenho">
+              {["#f59e0b", "#ef4444", "#38bdf8", "#10b981", "#c084fc", "#ece3d0"].map(
+                (colorHex) => (
+                  <button
+                    key={colorHex}
+                    type="button"
+                    onClick={() => setDrawingDraft({ color: colorHex })}
+                    aria-label={`Cor ${colorHex}`}
+                    className={cn(
+                      "h-5 w-5 cursor-pointer rounded-full border-2 transition",
+                      drawingDraft.color === colorHex
+                        ? "scale-110 border-white"
+                        : "border-slate-700 opacity-80 hover:opacity-100",
+                    )}
+                    style={{ backgroundColor: colorHex }}
+                  />
+                ),
+              )}
+            </div>
+
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  { px: 2, label: "Fina" },
+                  { px: 4, label: "Média" },
+                  { px: 7, label: "Grossa" },
+                ] as const
+              ).map((sw) => (
+                <button
+                  key={sw.px}
+                  type="button"
+                  onClick={() => setDrawingDraft({ strokeWidthPx: sw.px })}
+                  className={cn(
+                    "cursor-pointer rounded border px-2 py-1 font-semibold",
+                    drawingDraft.strokeWidthPx === sw.px
+                      ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                      : "border-slate-800 bg-slate-900 text-slate-300",
+                  )}
+                >
+                  {sw.label}
+                </button>
+              ))}
+            </div>
+
+            {isGm && (activeScene.tokensState.drawings?.length ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={clearMapDrawings}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 font-semibold text-rose-200 hover:bg-rose-500/25"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Limpar Tudo
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setOpenPopover(null)}
+              className="ml-auto cursor-pointer p-1 text-slate-400 hover:text-slate-200"
+              aria-label="Fechar menu de desenho"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
         {/* POPOVER MESTRE: Cenas & Upload WebP */}
         {isGm && openPopover === "scenes" && activeScene && (
           <div className="pointer-events-auto space-y-3 frame p-3.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                {scenes.map((sc) => (
-                  <button
-                    key={sc.id}
-                    type="button"
-                    onClick={() => activateScene(sc.id)}
-                    className={cn(
-                      "cursor-pointer rounded-lg border px-2.5 py-1 font-semibold",
-                      sc.id === activeScene.id
-                        ? "border-amber-400 bg-amber-500/20 text-amber-200"
-                        : "border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800",
-                    )}
-                  >
-                    {sc.name}
-                  </button>
-                ))}
+                {scenes.map((sc) => {
+                  const isPublished = sc.id === activeSceneId;
+                  const isViewed = sc.id === activeScene.id;
+                  return (
+                    <div
+                      key={sc.id}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-lg border px-2 py-1",
+                        isViewed
+                          ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                          : "border-slate-800 bg-slate-900 text-slate-300",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => previewScene(sc.id)}
+                        title="Pré-visualizar e editar cena sem puxar a mesa"
+                        className="cursor-pointer font-semibold hover:text-amber-100"
+                      >
+                        {sc.name}
+                      </button>
+                      {isPublished ? (
+                        <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                          Mesa
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => activateScene(sc.id)}
+                          title="Mover os jogadores para esta cena"
+                          className="cursor-pointer rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500 hover:text-slate-950"
+                        >
+                          Mover Mesa
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="flex items-center gap-2">
@@ -1042,6 +1209,28 @@ export function TacticalMapToolbar({
               Revelar Tudo
             </button>
 
+            <button
+              type="button"
+              disabled={!canUndoFog}
+              onClick={undoFog}
+              title="Desfazer última ação na névoa (Ctrl+Z)"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 font-semibold text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Desfazer
+            </button>
+
+            <button
+              type="button"
+              disabled={!canRedoFog}
+              onClick={redoFog}
+              title="Refazer ação na névoa (Ctrl+Y)"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 font-semibold text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Refazer
+            </button>
+
             <span className="mx-1 h-4 w-px bg-slate-800" />
 
             {(
@@ -1116,8 +1305,14 @@ export function TacticalMapToolbar({
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
               {[
                 ["V · H · R · P", "Selecionar · Mão · Régua · Ping"],
-                ["A · T · I", "Áreas · Tokens · Iniciativa"],
-                ...(isGm ? [["F · S · G", "Névoa · Cenas · Grade"]] : []),
+                ["D · A · T · I", "Desenhar · Áreas · Tokens · Iniciativa"],
+                ...(isGm
+                  ? [
+                      ["F · S · G", "Névoa · Cenas · Grade"],
+                      ["Ctrl+Z / Ctrl+Y", "Desfazer / Refazer Névoa"],
+                    ]
+                  : []),
+                ["W / Botão direito", "Marcar curva (waypoint) ao arrastar token"],
                 ["Esc", "Desmarcar e voltar a Selecionar"],
                 ["Roda do mouse", "Zoom"],
                 ["Espaço / botão do meio", "Arrastar o mapa"],

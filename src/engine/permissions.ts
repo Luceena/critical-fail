@@ -26,6 +26,7 @@ export type PermissionAction =
   | { kind: "spawn_token" }
   | { kind: "remove_token"; token: TokenPermissionRef }
   | { kind: "move_token"; token: TokenPermissionRef }
+  | { kind: "set_token_elevation"; token: TokenPermissionRef }
   /** Dano, cura ou PV Temporários em um token. */
   | { kind: "apply_vital_change"; token: TokenPermissionRef }
   | { kind: "edit_token_conditions"; token: TokenPermissionRef }
@@ -42,6 +43,10 @@ export type PermissionAction =
       casterCharacterId: string | null;
       placedByMemberId: string | null;
     }
+  /** Desenhos e anotações no mapa tático. */
+  | { kind: "add_drawing" }
+  | { kind: "remove_drawing"; authorMemberId: string | null }
+  | { kind: "clear_drawings" }
   /** Notas secretas, bestiário, handouts e rolagens de monstro. */
   | { kind: "edit_gm_private" }
   | { kind: "change_member_role" }
@@ -123,10 +128,19 @@ export function checkPermission(
     case "assign_character_owner":
     case "remove_token":
     case "edit_token_conditions":
+    case "clear_drawings":
       return DENY_GM;
     case "move_token":
+    case "set_token_elevation":
     case "apply_vital_change":
       return ownVisibleToken(ctx, action.token);
+    case "add_drawing":
+      return ALLOW;
+    case "remove_drawing":
+      return action.authorMemberId !== null &&
+        action.authorMemberId === ctx.selfMemberId
+        ? ALLOW
+        : DENY_OWNER;
     case "advance_turn":
       return ownsCharacter(ctx, action.activeCharacterId) ? ALLOW : DENY_GM;
     case "set_character_initiative":

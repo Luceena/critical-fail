@@ -390,8 +390,8 @@ export function computeAreaGeometryFeet(
 }
 
 /**
- * Distância tática entre duas criaturas considerando o espaço que cada token ocupa
- * (borda a borda, como no D&D 5.5e): tokens adjacentes ficam a `5 ft`; sobrepostos a `0 ft`.
+ * Distância tática 3D entre duas criaturas considerando o espaço cúbico que cada token ocupa
+ * (borda a borda, como no D&D 5.5e): tokens adjacentes ficam a `5 ft`; sobrepostos nos 3 eixos a `0 ft`.
  * Em `'grid_5ft'` usa Chebyshev sobre os quadrados ocupados; em `'euclidean'` usa a menor
  * distância entre as bordas somada a `5 ft`.
  */
@@ -401,6 +401,8 @@ export function measureTokenGapFeet(
   bTopLeftFeet: TacticalPointFeet,
   bSizeFeet: number,
   mode: DistanceMeasurementMode = "grid_5ft",
+  aElevationFeet = 0,
+  bElevationFeet = 0,
 ): TacticalDistanceMeasurement {
   const gapX = Math.max(
     0,
@@ -412,6 +414,11 @@ export function measureTokenGapFeet(
     bTopLeftFeet.yFeet - (aTopLeftFeet.yFeet + aSizeFeet),
     aTopLeftFeet.yFeet - (bTopLeftFeet.yFeet + bSizeFeet),
   );
+  const gapZ = Math.max(
+    0,
+    bElevationFeet - (aElevationFeet + aSizeFeet),
+    aElevationFeet - (bElevationFeet + bSizeFeet),
+  );
 
   const overlapX =
     aTopLeftFeet.xFeet < bTopLeftFeet.xFeet + bSizeFeet &&
@@ -419,13 +426,17 @@ export function measureTokenGapFeet(
   const overlapY =
     aTopLeftFeet.yFeet < bTopLeftFeet.yFeet + bSizeFeet &&
     bTopLeftFeet.yFeet < aTopLeftFeet.yFeet + aSizeFeet;
-  if (overlapX && overlapY) {
+  const overlapZ =
+    aElevationFeet < bElevationFeet + bSizeFeet &&
+    bElevationFeet < aElevationFeet + aSizeFeet;
+  if (overlapX && overlapY && overlapZ) {
     return { distanceFeet: 0, squares: 0 };
   }
 
   if (mode === "grid_5ft") {
     const gapFeet =
-      Math.round(Math.max(gapX, gapY) / FEET_PER_SQUARE) * FEET_PER_SQUARE;
+      Math.round(Math.max(gapX, gapY, gapZ) / FEET_PER_SQUARE) *
+      FEET_PER_SQUARE;
     const distanceFeet = normalizeCoord(gapFeet + FEET_PER_SQUARE);
     return {
       distanceFeet,
@@ -433,9 +444,39 @@ export function measureTokenGapFeet(
     };
   }
 
-  const distanceFeet = Number((Math.hypot(gapX, gapY) + FEET_PER_SQUARE).toFixed(2));
+  const distanceFeet = Number(
+    (Math.hypot(gapX, gapY, gapZ) + FEET_PER_SQUARE).toFixed(2),
+  );
   return {
     distanceFeet,
     squares: Number((distanceFeet / FEET_PER_SQUARE).toFixed(2)),
   };
+}
+
+/**
+ * Soma a distância total ao longo de uma polilinha de pontos (ex.: trajeto com waypoints).
+ */
+export function measurePolylineDistanceFeet(
+  pointsFeet: readonly TacticalPointFeet[],
+  mode: DistanceMeasurementMode = "grid_5ft",
+): TacticalDistanceMeasurement {
+  if (pointsFeet.length < 2) {
+    return { distanceFeet: 0, squares: 0 };
+  }
+  let totalFeet = 0;
+  for (let i = 0; i < pointsFeet.length - 1; i++) {
+    const from = pointsFeet[i];
+    const to = pointsFeet[i + 1];
+    if (!from || !to) continue;
+    totalFeet += measureTacticalDistanceFeet(from, to, mode).distanceFeet;
+  }
+  const distanceFeet =
+    mode === "grid_5ft"
+      ? normalizeCoord(totalFeet)
+      : Number(totalFeet.toFixed(2));
+  const squares =
+    mode === "grid_5ft"
+      ? normalizeCoord(distanceFeet / FEET_PER_SQUARE)
+      : Number((distanceFeet / FEET_PER_SQUARE).toFixed(2));
+  return { distanceFeet, squares };
 }

@@ -189,6 +189,19 @@ describe("checkPermission — Jogador", () => {
       ),
     ).toBe(false);
   });
+
+  it("elevação e desenhos livres: jogador altera própria elevação e apaga só o próprio desenho", () => {
+    expect(canPerform({ kind: "set_token_elevation", token: ownToken }, player)).toBe(true);
+    expect(canPerform({ kind: "set_token_elevation", token: otherPlayerToken }, player)).toBe(false);
+    expect(canPerform({ kind: "set_token_elevation", token: otherPlayerToken }, gm)).toBe(true);
+
+    expect(canPerform({ kind: "add_drawing" }, player)).toBe(true);
+    expect(canPerform({ kind: "remove_drawing", authorMemberId: "m-lyra" }, player)).toBe(true);
+    expect(canPerform({ kind: "remove_drawing", authorMemberId: "m-thorin" }, player)).toBe(false);
+    expect(canPerform({ kind: "remove_drawing", authorMemberId: "m-thorin" }, gm)).toBe(true);
+    expect(canPerform({ kind: "clear_drawings" }, player)).toBe(false);
+    expect(canPerform({ kind: "clear_drawings" }, gm)).toBe(true);
+  });
 });
 
 describe("collectOwnedCharacterIds", () => {

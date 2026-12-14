@@ -37,6 +37,7 @@ export type {
   FogShapeOperation,
   FogStateData,
   InventoryItem,
+  MapDrawingItem,
   MapPingEvent,
   MonsterAttackAction,
   MonsterStatBlock,

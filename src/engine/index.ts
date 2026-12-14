@@ -113,6 +113,7 @@ export {
   feetDistanceToCanvasPx,
   feetToCanvasPx,
   getTokenCenterFeet,
+  measurePolylineDistanceFeet,
   measureTacticalDistanceFeet,
   measureTokenGapFeet,
   normalizeTokenSizeFeet,

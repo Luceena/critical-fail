@@ -1,5 +1,7 @@
 import type {
   AbilityKey,
+  ActiveCondition,
+  ConditionKey,
   D20TestKind,
   ExhaustionLevel,
   ProficiencyRank,
@@ -339,23 +341,46 @@ export function performD20Test({
 // 4. Deslocamento Efetivo (`feet`)
 // ============================================================================
 
+const ZERO_SPEED_CONDITIONS: ReadonlySet<ConditionKey> = new Set([
+  "Grappled",
+  "Paralyzed",
+  "Petrified",
+  "Restrained",
+  "Stunned",
+  "Unconscious",
+]);
+
 /**
- * Calcula o deslocamento efetivo em `feet` aplicando `-5 ft * exaustão` (e reduções extras como `Slow`),
+ * Calcula o deslocamento efetivo em `feet` aplicando `-5 ft * exaustão`, reduções extras
+ * e condições ativas (`Slowed` = `-10 ft`; imobilizantes como `Grappled`/`Restrained` = `0`),
  * retornando `0` caso chegue a `0` ou caso a criatura esteja no nível 6 de Exaustão.
  */
 export function getEffectiveSpeedFeet(
   baseSpeedFeet: number,
   exhaustion: ExhaustionLevel = 0,
   extraSpeedReductionFeet = 0,
+  conditions?: readonly ActiveCondition[],
 ): number {
   assertValidExhaustion(exhaustion);
   if (exhaustion === LETHAL_EXHAUSTION_LEVEL) {
     return 0;
   }
+  let conditionReduction = 0;
+  if (conditions && conditions.length > 0) {
+    for (const cond of conditions) {
+      if (ZERO_SPEED_CONDITIONS.has(cond.key)) {
+        return 0;
+      }
+      if (cond.key === "Slowed") {
+        conditionReduction += 10;
+      }
+    }
+  }
   const reduced =
     baseSpeedFeet -
     exhaustion * EXHAUSTION_SPEED_PENALTY_FEET_PER_LEVEL -
-    extraSpeedReductionFeet;
+    extraSpeedReductionFeet -
+    conditionReduction;
   return Math.max(0, normalizeZero(reduced));
 }
 

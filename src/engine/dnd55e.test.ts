@@ -262,6 +262,21 @@ describe("src/engine/dnd55e", () => {
       expect(getEffectiveSpeedFeet(20, 5)).toBe(0); // nunca negativo
       expect(getEffectiveSpeedFeet(60, 6)).toBe(0); // morto no nível 6
     });
+
+    it("aplica redução de Slowed (-10 ft) e zera deslocamento em condições imobilizantes", () => {
+      expect(
+        getEffectiveSpeedFeet(30, 0, 0, [{ key: "Slowed", remainingRounds: 1 }]),
+      ).toBe(20);
+      expect(
+        getEffectiveSpeedFeet(30, 1, 0, [{ key: "Slowed", remainingRounds: 1 }]),
+      ).toBe(15);
+      expect(
+        getEffectiveSpeedFeet(30, 0, 0, [{ key: "Grappled", remainingRounds: null }]),
+      ).toBe(0);
+      expect(
+        getEffectiveSpeedFeet(30, 0, 0, [{ key: "Restrained", remainingRounds: null }]),
+      ).toBe(0);
+    });
   });
 
   describe("Pontos de Vida, PV Temporários e Concentração Automática", () => {

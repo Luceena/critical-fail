@@ -53,6 +53,7 @@ import { MapDrawingsLayer, type ActiveDrawingPreview } from "./MapDrawingsLayer"
 import { MovementTrailLayer } from "./MovementTrailLayer";
 import { ScenePreviewBanner } from "./ScenePreviewBanner";
 import type { CameraTransform } from "./TacticalMapToolbar";
+import { TokenElevationRig } from "./TokenElevationRig";
 
 export interface TacticalMapStageInnerProps {
   camera: CameraTransform;
@@ -1485,273 +1486,304 @@ export default function TacticalMapStageInner({
                   setDragWaypointsFeet([]);
                 }}
               >
-                {/* Brilho dourado de Turno Ativo */}
-                {isActiveTurn && (
-                  <Circle
-                    x={sizePx / 2}
-                    y={sizePx / 2}
-                    radius={radiusPx + 6}
-                    fill="rgba(226, 192, 122, 0.14)"
-                    stroke={GOLD}
-                    strokeWidth={3}
-                    shadowColor={GOLD}
-                    shadowBlur={18}
-                    shadowOpacity={0.9}
-                    listening={false}
-                  />
-                )}
+                {(() => {
+                  const elevationFeet = tok.elevationFeet ?? 0;
+                  const isFlying = elevationFeet > 0;
+                  return (
+                    <TokenElevationRig
+                      tokenId={tok.id}
+                      elevationFeet={elevationFeet}
+                      sizePx={sizePx}
+                      radiusPx={radiusPx}
+                      floatingChildren={
+                        <>
+                          {/* Brilho dourado de Turno Ativo */}
+                          {isActiveTurn && (
+                            <Circle
+                              x={sizePx / 2}
+                              y={sizePx / 2}
+                              radius={radiusPx + 6}
+                              fill="rgba(226, 192, 122, 0.14)"
+                              stroke={GOLD}
+                              strokeWidth={3}
+                              shadowColor={GOLD}
+                              shadowBlur={18}
+                              shadowOpacity={0.9}
+                              listening={false}
+                            />
+                          )}
 
-                {/* Anel de seleção */}
-                {isSelected && (
-                  <Circle
-                    x={sizePx / 2}
-                    y={sizePx / 2}
-                    radius={radiusPx + (isActiveTurn ? 10 : 5)}
-                    stroke={PARCHMENT}
-                    strokeWidth={2}
-                    listening={false}
-                  />
-                )}
+                          {/* Anel de seleção */}
+                          {isSelected && (
+                            <Circle
+                              x={sizePx / 2}
+                              y={sizePx / 2}
+                              radius={radiusPx + (isActiveTurn ? 10 : 5)}
+                              stroke={PARCHMENT}
+                              strokeWidth={2}
+                              listening={false}
+                            />
+                          )}
 
-                {/* Disco do token com sombra e borda escura */}
-                <Circle
-                  x={sizePx / 2}
-                  y={sizePx / 2}
-                  radius={radiusPx}
-                  fill={discColor}
-                  stroke={INK}
-                  strokeWidth={4}
-                  shadowColor="#000000"
-                  shadowBlur={10}
-                  shadowOffsetY={2}
-                  shadowOpacity={0.75}
-                />
+                          {/* Disco do token (em voo, a sombra real é projetada no solo pelo rig) */}
+                          <Circle
+                            x={sizePx / 2}
+                            y={sizePx / 2}
+                            radius={radiusPx}
+                            fill={discColor}
+                            stroke={INK}
+                            strokeWidth={4}
+                            shadowColor="#000000"
+                            shadowBlur={isFlying ? 6 : 10}
+                            shadowOffsetY={isFlying ? 0 : 2}
+                            shadowOpacity={isFlying ? 0.25 : 0.75}
+                          />
 
-                {avatarImg ? (
-                  <KonvaImage
-                    image={avatarImg}
-                    x={sizePx / 2 - radiusPx + 3}
-                    y={sizePx / 2 - radiusPx + 3}
-                    width={(radiusPx - 3) * 2}
-                    height={(radiusPx - 3) * 2}
-                    cornerRadius={radiusPx}
-                    listening={false}
-                  />
-                ) : (
-                  <Text
-                    x={0}
-                    y={sizePx / 2 - initialsFontSize / 2 + 1}
-                    width={sizePx}
-                    align="center"
-                    text={initialsOf(name)}
-                    fontSize={initialsFontSize}
-                    fontFamily={fonts.display}
-                    fontStyle="bold"
-                    fill={PARCHMENT}
-                    shadowColor="#000000"
-                    shadowBlur={3}
-                    listening={false}
-                  />
-                )}
+                          {avatarImg ? (
+                            <KonvaImage
+                              image={avatarImg}
+                              x={sizePx / 2 - radiusPx + 3}
+                              y={sizePx / 2 - radiusPx + 3}
+                              width={(radiusPx - 3) * 2}
+                              height={(radiusPx - 3) * 2}
+                              cornerRadius={radiusPx}
+                              listening={false}
+                            />
+                          ) : (
+                            <Text
+                              x={0}
+                              y={sizePx / 2 - initialsFontSize / 2 + 1}
+                              width={sizePx}
+                              align="center"
+                              text={initialsOf(name)}
+                              fontSize={initialsFontSize}
+                              fontFamily={fonts.display}
+                              fontStyle="bold"
+                              fill={PARCHMENT}
+                              shadowColor="#000000"
+                              shadowBlur={3}
+                              listening={false}
+                            />
+                          )}
 
-                {/* Moldura por disposição (tracejada quando oculto) */}
-                <Circle
-                  x={sizePx / 2}
-                  y={sizePx / 2}
-                  radius={radiusPx - 1}
-                  stroke={frameColor}
-                  strokeWidth={3}
-                  dash={tok.hiddenFromPlayers ? [5, 4] : undefined}
-                  listening={false}
-                />
+                          {/* Moldura por disposição (tracejada quando oculto) */}
+                          <Circle
+                            x={sizePx / 2}
+                            y={sizePx / 2}
+                            radius={radiusPx - 1}
+                            stroke={frameColor}
+                            strokeWidth={3}
+                            dash={tok.hiddenFromPlayers ? [5, 4] : undefined}
+                            listening={false}
+                          />
 
-                {/* Caído (0 PV) */}
-                {isDown && (
-                  <Group listening={false}>
-                    <Circle
-                      x={sizePx / 2}
-                      y={sizePx / 2}
-                      radius={radiusPx}
-                      fill="rgba(10, 8, 6, 0.6)"
-                    />
-                    <Line
-                      points={[
-                        sizePx * 0.3,
-                        sizePx * 0.3,
-                        sizePx * 0.7,
-                        sizePx * 0.7,
-                      ]}
-                      stroke="#c2412d"
-                      strokeWidth={3}
-                      lineCap="round"
-                    />
-                    <Line
-                      points={[
-                        sizePx * 0.7,
-                        sizePx * 0.3,
-                        sizePx * 0.3,
-                        sizePx * 0.7,
-                      ]}
-                      stroke="#c2412d"
-                      strokeWidth={3}
-                      lineCap="round"
-                    />
-                  </Group>
-                )}
+                          {/* Caído (0 PV) */}
+                          {isDown && (
+                            <Group listening={false}>
+                              <Circle
+                                x={sizePx / 2}
+                                y={sizePx / 2}
+                                radius={radiusPx}
+                                fill="rgba(10, 8, 6, 0.6)"
+                              />
+                              <Line
+                                points={[
+                                  sizePx * 0.3,
+                                  sizePx * 0.3,
+                                  sizePx * 0.7,
+                                  sizePx * 0.7,
+                                ]}
+                                stroke="#c2412d"
+                                strokeWidth={3}
+                                lineCap="round"
+                              />
+                              <Line
+                                points={[
+                                  sizePx * 0.7,
+                                  sizePx * 0.3,
+                                  sizePx * 0.3,
+                                  sizePx * 0.7,
+                                ]}
+                                stroke="#c2412d"
+                                strokeWidth={3}
+                                lineCap="round"
+                              />
+                            </Group>
+                          )}
 
-                {/* Barra de PV sob o token (inimigos: só o Mestre vê) */}
-                {showHpBar && (
-                  <Group listening={false}>
-                    <Rect
-                      x={sizePx * 0.12}
-                      y={sizePx + 1}
-                      width={sizePx * 0.76}
-                      height={5}
-                      cornerRadius={1}
-                      fill="#2b1712"
-                      stroke={INK}
-                      strokeWidth={1}
-                    />
-                    <Rect
-                      x={sizePx * 0.12}
-                      y={sizePx + 1}
-                      width={Math.max(0, sizePx * 0.76 * hpRatio)}
-                      height={5}
-                      cornerRadius={1}
-                      fill={
-                        hpRatio > 0.5
-                          ? "#7aa64e"
-                          : hpRatio > 0.25
-                            ? "#c9902e"
-                            : "#c2412d"
+                          {/* Concentração: medalhão dourado no canto superior direito */}
+                          {isConcentrating && (
+                            <Group x={sizePx - 6} y={6} listening={false}>
+                              <Circle
+                                radius={8}
+                                fill={INK}
+                                stroke={GOLD}
+                                strokeWidth={1.5}
+                              />
+                              <Circle
+                                radius={3.5}
+                                stroke={GOLD}
+                                strokeWidth={1.5}
+                              />
+                            </Group>
+                          )}
+
+                          {/* Exaustão */}
+                          {exhaustion > 0 && (
+                            <Group x={0} y={0} listening={false}>
+                              <Rect
+                                width={20}
+                                height={13}
+                                cornerRadius={2}
+                                fill="#862c21"
+                                stroke={INK}
+                                strokeWidth={1}
+                              />
+                              <Text
+                                y={2}
+                                width={20}
+                                align="center"
+                                text={`E${exhaustion}`}
+                                fontSize={9}
+                                fontFamily={fonts.sans}
+                                fontStyle="bold"
+                                fill="#fff1ec"
+                              />
+                            </Group>
+                          )}
+
+                          {/* Condições D&D 5.5e (até 3) */}
+                          {activeConditions.slice(0, 3).map((cond, cIdx) => {
+                            const meta = CONDITIONS_55E[cond.key];
+                            return (
+                              <Group
+                                key={cond.key}
+                                x={cIdx * 20}
+                                y={sizePx - 13}
+                                listening={false}
+                              >
+                                <Rect
+                                  width={19}
+                                  height={12}
+                                  cornerRadius={2}
+                                  fill={meta.color}
+                                  stroke={INK}
+                                  strokeWidth={1}
+                                />
+                                <Text
+                                  y={2}
+                                  width={19}
+                                  align="center"
+                                  text={meta.shortBadge}
+                                  fontSize={8}
+                                  fontFamily={fonts.sans}
+                                  fontStyle="bold"
+                                  fill={INK}
+                                />
+                              </Group>
+                            );
+                          })}
+
+                          {/* Badge de Elevação 3D (quando diferente de 0) */}
+                          {elevationFeet !== 0 &&
+                            (() => {
+                              const elevLabel = `${elevationFeet > 0 ? "↑" : "↓"}${formatDistance(Math.abs(elevationFeet), distanceUnit)}`;
+                              const pillW = Math.max(
+                                38,
+                                elevLabel.length * 6.2 + 8,
+                              );
+                              return (
+                                <Group
+                                  x={sizePx / 2 - pillW / 2}
+                                  y={-14}
+                                  listening={false}
+                                >
+                                  <Rect
+                                    width={pillW}
+                                    height={13}
+                                    cornerRadius={3}
+                                    fill="#111b2a"
+                                    stroke="#7fb0ff"
+                                    strokeWidth={1}
+                                  />
+                                  <Text
+                                    y={2}
+                                    width={pillW}
+                                    align="center"
+                                    text={elevLabel}
+                                    fontSize={8.5}
+                                    fontFamily={fonts.sans}
+                                    fontStyle="bold"
+                                    fill="#dbe9ff"
+                                  />
+                                </Group>
+                              );
+                            })()}
+                        </>
+                      }
+                      groundChildren={
+                        <>
+                          {/* Barra de PV sob o token (inimigos: só o Mestre vê) */}
+                          {showHpBar && (
+                            <Group listening={false}>
+                              <Rect
+                                x={sizePx * 0.12}
+                                y={sizePx + 1}
+                                width={sizePx * 0.76}
+                                height={5}
+                                cornerRadius={1}
+                                fill="#2b1712"
+                                stroke={INK}
+                                strokeWidth={1}
+                              />
+                              <Rect
+                                x={sizePx * 0.12}
+                                y={sizePx + 1}
+                                width={Math.max(0, sizePx * 0.76 * hpRatio)}
+                                height={5}
+                                cornerRadius={1}
+                                fill={
+                                  hpRatio > 0.5
+                                    ? "#7aa64e"
+                                    : hpRatio > 0.25
+                                      ? "#c9902e"
+                                      : "#c2412d"
+                                }
+                              />
+                              {hpTemp > 0 && (
+                                <Circle
+                                  x={sizePx * 0.88 + 4}
+                                  y={sizePx + 3.5}
+                                  radius={3.5}
+                                  fill="#7fb0ff"
+                                  stroke={INK}
+                                  strokeWidth={1}
+                                />
+                              )}
+                            </Group>
+                          )}
+
+                          {/* Placa de Nome */}
+                          <Text
+                            x={-30}
+                            y={sizePx + (showHpBar ? 9 : 4)}
+                            width={sizePx + 60}
+                            align="center"
+                            text={name}
+                            fontSize={11}
+                            fontFamily={fonts.sans}
+                            fontStyle="bold"
+                            fill={isActiveTurn ? "#f3dca6" : PARCHMENT}
+                            shadowColor="#000000"
+                            shadowBlur={4}
+                            shadowOpacity={1}
+                            listening={false}
+                          />
+                        </>
                       }
                     />
-                    {hpTemp > 0 && (
-                      <Circle
-                        x={sizePx * 0.88 + 4}
-                        y={sizePx + 3.5}
-                        radius={3.5}
-                        fill="#7fb0ff"
-                        stroke={INK}
-                        strokeWidth={1}
-                      />
-                    )}
-                  </Group>
-                )}
-
-                {/* Concentração: medalhão dourado no canto superior direito */}
-                {isConcentrating && (
-                  <Group x={sizePx - 6} y={6} listening={false}>
-                    <Circle radius={8} fill={INK} stroke={GOLD} strokeWidth={1.5} />
-                    <Circle radius={3.5} stroke={GOLD} strokeWidth={1.5} />
-                  </Group>
-                )}
-
-                {/* Exaustão */}
-                {exhaustion > 0 && (
-                  <Group x={0} y={0} listening={false}>
-                    <Rect
-                      width={20}
-                      height={13}
-                      cornerRadius={2}
-                      fill="#862c21"
-                      stroke={INK}
-                      strokeWidth={1}
-                    />
-                    <Text
-                      y={2}
-                      width={20}
-                      align="center"
-                      text={`E${exhaustion}`}
-                      fontSize={9}
-                      fontFamily={fonts.sans}
-                      fontStyle="bold"
-                      fill="#fff1ec"
-                    />
-                  </Group>
-                )}
-
-                {/* Condições D&D 5.5e (até 3) */}
-                {activeConditions.slice(0, 3).map((cond, cIdx) => {
-                  const meta = CONDITIONS_55E[cond.key];
-                  return (
-                    <Group
-                      key={cond.key}
-                      x={cIdx * 20}
-                      y={sizePx - 13}
-                      listening={false}
-                    >
-                      <Rect
-                        width={19}
-                        height={12}
-                        cornerRadius={2}
-                        fill={meta.color}
-                        stroke={INK}
-                        strokeWidth={1}
-                      />
-                      <Text
-                        y={2}
-                        width={19}
-                        align="center"
-                        text={meta.shortBadge}
-                        fontSize={8}
-                        fontFamily={fonts.sans}
-                        fontStyle="bold"
-                        fill={INK}
-                      />
-                    </Group>
-                  );
-                })}
-
-                {/* Badge de Elevação 3D (quando diferente de 0) */}
-                {(tok.elevationFeet ?? 0) !== 0 && (() => {
-                  const elev = tok.elevationFeet ?? 0;
-                  const elevLabel = `${elev > 0 ? "↑" : "↓"}${formatDistance(Math.abs(elev), distanceUnit)}`;
-                  const pillW = Math.max(38, elevLabel.length * 6.2 + 8);
-                  return (
-                    <Group
-                      x={sizePx / 2 - pillW / 2}
-                      y={-13}
-                      listening={false}
-                    >
-                      <Rect
-                        width={pillW}
-                        height={13}
-                        cornerRadius={3}
-                        fill="#0f172a"
-                        stroke="#38bdf8"
-                        strokeWidth={1}
-                      />
-                      <Text
-                        y={2}
-                        width={pillW}
-                        align="center"
-                        text={elevLabel}
-                        fontSize={8.5}
-                        fontFamily={fonts.sans}
-                        fontStyle="bold"
-                        fill="#bae6fd"
-                      />
-                    </Group>
                   );
                 })()}
-
-                {/* Placa de Nome */}
-                <Text
-                  x={-30}
-                  y={sizePx + (showHpBar ? 9 : 4)}
-                  width={sizePx + 60}
-                  align="center"
-                  text={name}
-                  fontSize={11}
-                  fontFamily={fonts.sans}
-                  fontStyle="bold"
-                  fill={isActiveTurn ? "#f3dca6" : PARCHMENT}
-                  shadowColor="#000000"
-                  shadowBlur={4}
-                  shadowOpacity={1}
-                  listening={false}
-                />
               </Group>
             );
           })}

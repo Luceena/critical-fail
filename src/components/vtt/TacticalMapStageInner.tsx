@@ -1991,7 +1991,7 @@ export default function TacticalMapStageInner({
             left: Math.min(Math.max(12, textInputDraft.screenX), viewport.width - 210),
             top: Math.min(Math.max(12, textInputDraft.screenY - 16), viewport.height - 44),
           }}
-          className="pointer-events-auto absolute z-40 flex items-center gap-1 rounded border border-amber-400/60 bg-slate-950/95 p-1 shadow-xl"
+          className="frame pointer-events-auto absolute z-40 flex items-center gap-1 border-amber-400/60 p-1.5"
         >
           <input
             type="text"

@@ -455,8 +455,11 @@ function fetchAndActivateScene(sceneId: string): void {
       return {
         scenes: nextScenes,
         activeSceneId: scene.id,
+        viewingSceneId: null,
         selectedTokenId: null,
         ephemeralTokenPositions: {},
+        remoteRulers: {},
+        pings: [],
       };
     });
   });
@@ -656,6 +659,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       viewingSceneId: sceneId === activeSceneId ? null : sceneId,
       selectedTokenId: null,
       ephemeralTokenPositions: {},
+      remoteRulers: {},
+      pings: [],
     });
   },
 
@@ -664,6 +669,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       viewingSceneId: null,
       selectedTokenId: null,
       ephemeralTokenPositions: {},
+      remoteRulers: {},
+      pings: [],
     });
   },
 
@@ -682,6 +689,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       selectedTokenId: null,
       pendingSpellAreaPrompt: null,
       ephemeralTokenPositions: {},
+      remoteRulers: {},
+      pings: [],
     });
     commitActiveScene(campaignId, sceneId);
   },
@@ -1770,7 +1779,8 @@ registerRoomSceneSyncHooks({
   },
   onRemoteRulerMove: (senderId, sceneId, ruler) => {
     useSceneStore.setState((state) => {
-      if (ruler === null || (sceneId && state.activeSceneId !== sceneId)) {
+      const viewedId = getTargetSceneId(state);
+      if (ruler === null || (sceneId && viewedId !== sceneId)) {
         const next = { ...state.remoteRulers };
         delete next[senderId];
         return { remoteRulers: next };
@@ -1785,7 +1795,8 @@ registerRoomSceneSyncHooks({
   },
   onRemoteMapPing: (sceneId, ping) => {
     useSceneStore.setState((state) => {
-      if (state.activeSceneId !== sceneId) {
+      const viewedId = getTargetSceneId(state);
+      if (viewedId !== sceneId) {
         return state;
       }
       return { pings: [...state.pings, ping] };
@@ -1814,7 +1825,7 @@ registerRoomSceneSyncHooks({
       return {
         scenes: nextScenes,
         ephemeralTokenPositions:
-          state.activeSceneId === incomingScene.id
+          getTargetSceneId(state) === incomingScene.id
             ? {}
             : state.ephemeralTokenPositions,
       };
@@ -1835,7 +1846,9 @@ registerRoomSceneSyncHooks({
       return {
         scenes: nextScenes,
         ephemeralTokenPositions:
-          state.activeSceneId === scene.id ? {} : state.ephemeralTokenPositions,
+          getTargetSceneId(state) === scene.id
+            ? {}
+            : state.ephemeralTokenPositions,
       };
     });
   },
@@ -1855,6 +1868,8 @@ registerRoomSceneSyncHooks({
         viewingSceneId: null,
         selectedTokenId: null,
         ephemeralTokenPositions: {},
+        remoteRulers: {},
+        pings: [],
       };
     });
   },
@@ -1869,7 +1884,13 @@ registerRoomSceneSyncHooks({
         state.activeSceneId === sceneId
           ? (nextScenes[0]?.id ?? null)
           : state.activeSceneId;
-      return { scenes: nextScenes, activeSceneId: nextActive };
+      const nextViewing =
+        state.viewingSceneId === sceneId ? null : state.viewingSceneId;
+      return {
+        scenes: nextScenes,
+        activeSceneId: nextActive,
+        viewingSceneId: nextViewing,
+      };
     });
   },
   getScenesSnapshot: () => {

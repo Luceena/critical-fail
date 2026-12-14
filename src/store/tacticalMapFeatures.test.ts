@@ -106,7 +106,7 @@ describe("Mapa Tático — Desenhos, Fog Undo/Redo, Prévia de Cena, Waypoints e
     expect(useSceneStore.getState().viewingSceneId).toBeNull();
   });
 
-  it("mantém régua e ping isolados quando o Mestre está pré-visualizando outra cena", () => {
+  it("mantém régua e ping isolados quando o Mestre está pré-visualizando outra cena", async () => {
     const initialActiveId = useSceneStore.getState().activeSceneId!;
     const secondScene = useSceneStore.getState().createScene("Masmorra")!;
     useSceneStore.getState().activateScene(initialActiveId);
@@ -125,6 +125,80 @@ describe("Mapa Tático — Desenhos, Fog Undo/Redo, Prévia de Cena, Waypoints e
       toFeet: { xFeet: 15, yFeet: 0 },
     });
     expect(useSceneStore.getState().viewingSceneId).toBe(secondScene.id);
+
+    // Eventos remotos vindos da cena publicada (initialActiveId) não vazam na prévia
+    const peerChannel = new BroadcastChannel(`tabletop-vtt:room:${campaignId}`);
+    try {
+      peerChannel.postMessage({
+        type: "map:ping",
+        senderId: "peer-jogador",
+        sceneId: initialActiveId,
+        ping: {
+          id: "ping-remoto-1",
+          authorId: "peer-jogador",
+          authorName: "Lyra",
+          color: "#38bdf8",
+          pointFeet: { xFeet: 10, yFeet: 10 },
+          createdAt: Date.now(),
+        },
+      });
+      peerChannel.postMessage({
+        type: "ruler:move",
+        senderId: "peer-jogador",
+        sceneId: initialActiveId,
+        ruler: {
+          memberId: "peer-jogador",
+          authorName: "Lyra",
+          color: "#38bdf8",
+          fromFeet: { xFeet: 5, yFeet: 5 },
+          toFeet: { xFeet: 20, yFeet: 5 },
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(
+        useSceneStore.getState().pings.some((p) => p.id === "ping-remoto-1"),
+      ).toBe(false);
+      expect(
+        useSceneStore.getState().remoteRulers["peer-jogador"],
+      ).toBeUndefined();
+
+      // Ao voltar para a cena publicada, limpa pings locais da prévia e aceita eventos da cena ativa
+      useSceneStore.getState().returnToActiveScene();
+      expect(useSceneStore.getState().viewingSceneId).toBeNull();
+      expect(useSceneStore.getState().pings).toHaveLength(0);
+
+      peerChannel.postMessage({
+        type: "map:ping",
+        senderId: "peer-jogador",
+        sceneId: initialActiveId,
+        ping: {
+          id: "ping-remoto-2",
+          authorId: "peer-jogador",
+          authorName: "Lyra",
+          color: "#38bdf8",
+          pointFeet: { xFeet: 15, yFeet: 15 },
+          createdAt: Date.now(),
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(
+        useSceneStore.getState().pings.some((p) => p.id === "ping-remoto-2"),
+      ).toBe(true);
+
+      // Se a cena em prévia for apagada remotamente, viewingSceneId volta para null
+      useSceneStore.getState().previewScene(secondScene.id);
+      expect(useSceneStore.getState().viewingSceneId).toBe(secondScene.id);
+      peerChannel.postMessage({
+        type: "scene:delete",
+        senderId: "outro-gm",
+        sceneId: secondScene.id,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(useSceneStore.getState().viewingSceneId).toBeNull();
+    } finally {
+      peerChannel.close();
+    }
   });
 
   it("adiciona desenhos livres e respeita autoria ao apagar", () => {

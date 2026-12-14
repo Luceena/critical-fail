@@ -12,6 +12,7 @@ Os arquivos em `migrations/` rodam **em ordem**:
 | `20261129000300_dono_das_fichas.sql` | RPC `set_character_owner`: o Mestre entrega/retoma fichas; os tokens da ficha acompanham o dono. Não apaga dados. |
 | `20261129000400_realtime_privado.sql` | Canais privados do Realtime: policies de `realtime.messages` para `vtt-room`, `vtt-gm-out`, `vtt-gm-in` e `vtt-gm`, e a RPC `fetch_room_log`. Não apaga dados. **Depois do deploy**, desligue "Allow public access" (ver abaixo). |
 | `20261129000500_membros.sql` | RPCs `remove_member` e `leave_campaign` (as fichas de quem sai ficam sem dono, com os tokens acompanhando; o último gm é protegido) e `regenerate_invite_code` (o código antigo deixa de valer). Não apaga dados além do vínculo removido. |
+| `20261209000000_mapa_tatico_desenho_elevacao.sql` | Estende `player_scene_op` com `set_token_elevation` (-500..500 ft no próprio token), `add_drawing` (`freehand`, `arrow`, `text` com whitelist, limites e id/autoria carimbados no servidor) e `remove_own_drawing` (autor ou gm). Não apaga dados. |
 
 **Projeto na nuvem (SQL Editor):** cole e rode cada arquivo, na ordem acima.
 **Supabase CLI:** `npx supabase db push` (projeto linkado) ou `npx supabase db reset` (local).

@@ -1,15 +1,18 @@
 "use client";
 
 import { ArrowRight, Eye, RotateCcw } from "lucide-react";
-import { useRoomStore, useSceneStore } from "@/store";
+import { cn } from "@/lib/utils";
+import { useCombatStore, useRoomStore, useSceneStore } from "@/store";
 
 /**
  * Faixa exibida exclusivamente para o Mestre quando ele está pré-visualizando
  * uma cena diferente da cena publicada para os jogadores.
+ * Posiciona-se abaixo da `InitiativeRibbon` no desktop para evitar colisão visual.
  */
 export function ScenePreviewBanner() {
   const self = useRoomStore((state) => state.self);
   const isGm = self?.role === "gm";
+  const encounterActive = useCombatStore((state) => state.encounter.active);
 
   const scenes = useSceneStore((state) => state.scenes);
   const activeSceneId = useSceneStore((state) => state.activeSceneId);
@@ -32,7 +35,10 @@ export function ScenePreviewBanner() {
   return (
     <div
       role="status"
-      className="pointer-events-auto absolute top-3 left-1/2 z-30 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-md border border-amber-400/50 bg-[#18130e]/95 px-3 py-1.5 text-xs text-amber-100 shadow-xl backdrop-blur-sm"
+      className={cn(
+        "frame pointer-events-auto absolute top-16 left-1/2 z-30 flex max-w-[calc(100vw-32px)] -translate-x-1/2 flex-wrap items-center gap-2 border-amber-400/60 px-3 py-1.5 text-xs text-amber-100",
+        encounterActive ? "md:top-[108px]" : "md:top-[68px]",
+      )}
     >
       <span className="inline-flex items-center gap-1.5 font-semibold text-amber-300">
         <Eye className="h-3.5 w-3.5" aria-hidden="true" />
@@ -55,7 +61,7 @@ export function ScenePreviewBanner() {
         <button
           type="button"
           onClick={returnToActiveScene}
-          className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-semibold text-slate-200 transition hover:bg-slate-800"
+          className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-semibold text-slate-200 transition hover:border-amber-500/60 hover:bg-slate-800"
         >
           <RotateCcw className="h-3 w-3" aria-hidden="true" />
           Voltar
